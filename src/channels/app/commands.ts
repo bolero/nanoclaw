@@ -7,7 +7,7 @@
  *   ncl app devices [--user <handle>]
  *   ncl app revoke --id <device id>
  *   ncl app avatar --agent <folder> [--file <image>] [--color <#rrggbb>]
- *   ncl app notify --user <handle> --text <text> [--sender <name>]
+ *   ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>]
  *   ncl app feedback [--days 7] [--user <handle>]   (agents: own conversations only)
  */
 import { randomUUID } from 'crypto';
@@ -218,7 +218,7 @@ register({
 register({
   name: 'app-notify',
   description:
-    "Post a one-line notice from a host job into a person's Home chat in the app (with push). Agents never see it. Usage: ncl app notify --user <handle> --text <text> [--sender <name>] [--category notice|suggestion|brief|done|failed] [--items '<json action items>']",
+    "Post a one-line notice from a host job into a person's Home chat in the app (with push), or with --agent into their existing chat with that agent. Agents never see it. Usage: ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>] [--category notice|suggestion|brief|done|failed] [--items '<json action items>']",
   access: 'open',
   hostOnly: true,
   resource: 'app',
@@ -238,7 +238,9 @@ register({
         throw new Error('--items must be a JSON array');
       }
     }
-    return { handle: handleArg(raw), text, sender, category, items };
+    const agent = str(raw, 'agent', false) ?? null;
+    if (agent !== null && !FOLDER_RE.test(agent)) throw new Error('--agent must be an agent group folder');
+    return { handle: handleArg(raw), text, sender, category, items, agent };
   },
   handler: async ({
     handle,
@@ -246,16 +248,21 @@ register({
     sender,
     category,
     items,
+    agent,
   }: {
     handle: string;
     text: string;
     sender: string | null;
     category: string;
     items?: unknown;
+    agent?: string | null;
   }) => {
     const adapter = getChannelAdapter(CHANNEL);
     if (!adapter) throw new Error('the app channel is not running');
-    const conversation = homeConversationId(handle);
+    const conversation = agent ? agentConversationId(handle, agent) : homeConversationId(handle);
+    // Only into a chat that already exists: a notice must not create a conversation the person never set up.
+    if (agent && !(await getMessagingGroupByPlatform(CHANNEL, conversation)))
+      throw new Error(`no app chat with ${agent} for ${handle}; run ncl app connect first`);
     const id = await adapter.deliver(conversation, null, {
       kind: 'chat',
       content: { text, category, ...(sender ? { sender } : {}), ...(items ? { items } : {}) },

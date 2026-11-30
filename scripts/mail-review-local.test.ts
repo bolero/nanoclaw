@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isAuthMail,
   type Deps,
   hints,
   matchByName,
@@ -436,5 +437,25 @@ describe('mail-review-local school mail', () => {
     fs.writeFileSync(f, JSON.stringify({ profiles: [], school: { senders: ['a.org', 3], family_group: 'ag-1' } }));
     expect(loadSchoolConfig(f)).toEqual({ senders: ['a.org'], family_group: 'ag-1' });
     expect(loadSchoolConfig('/nonexistent')).toEqual({ senders: [] });
+  });
+});
+
+describe('isAuthMail', () => {
+  it('catches verification links, codes and sign-in alerts', () => {
+    expect(
+      isAuthMail(
+        'Micro Center Account Verification',
+        'Click the verification link to confirm your account identity before it expires in 5 minutes.',
+      ),
+    ).toBe(true);
+    expect(isAuthMail('Your one-time passcode', '')).toBe(true);
+    expect(isAuthMail('Sign-in code for Amazon', '')).toBe(true);
+    expect(isAuthMail('Reset your password', '')).toBe(true);
+    expect(isAuthMail('Security alert', 'New sign-in to your account from Chrome on Mac')).toBe(true);
+  });
+  it('leaves ordinary mail alone', () => {
+    expect(isAuthMail('Your new device has shipped', 'UPS 1Z999AA10123456784 arrives Friday')).toBe(false);
+    expect(isAuthMail('Your statement is ready', 'Amount due $82.10 by Dec 12')).toBe(false);
+    expect(isAuthMail('Permission slip for the zoo trip', 'Please sign and return by Friday')).toBe(false);
   });
 });

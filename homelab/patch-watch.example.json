@@ -1,6 +1,7 @@
 {
   "_comment": "Copy to ~/.config/nanoclaw/patch-watch.json (chmod 600). Each remote host authorizes the key only for its forced patch-report command.",
   "notify": "owner-handle",
+  "agent": "ops-agent-folder",
   "key": "~/agent-keys/patchwatch/key",
   "snapshot": "~/agent-health/patch-watch.json",
   "hosts": [

@@ -10,7 +10,7 @@
  *   pnpm exec tsx scripts/patch-watch.ts [--config <file>] [--dry-run] [--summary]
  *
  * Config (private, never in the repo): ~/.config/nanoclaw/patch-watch.json
- *   { "notify": "<app handle>", "key": "<ssh key path>", "snapshot": "<path>",
+ *   { "notify": "<app handle>", "agent": "<folder: post in that agent's chat, else Home>", "key": "<ssh key path>", "snapshot": "<path>",
  *     "hosts": [{ "name": "pve-01", "target": "root@pve-01", "port": 2222 }, { "name": "vm", "local": "<script path>" }] }
  * State: ~/.local/state/nanoclaw/patch-watch.json
  */
@@ -187,6 +187,7 @@ async function main(): Promise<void> {
   const cfgFile = expand(arg('--config') ?? '~/.config/nanoclaw/patch-watch.json');
   const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')) as {
     notify?: string;
+    agent?: string;
     key: string;
     snapshot?: string;
     hosts: HostConfig[];
@@ -216,7 +217,17 @@ async function main(): Promise<void> {
   if (text && cfg.notify) {
     execFileSync(
       path.join(process.cwd(), 'bin', 'ncl'),
-      ['app', 'notify', '--user', cfg.notify, '--text', text, '--sender', 'Patch Watch'],
+      [
+        'app',
+        'notify',
+        '--user',
+        cfg.notify,
+        '--text',
+        text,
+        '--sender',
+        'Patch Watch',
+        ...(cfg.agent ? ['--agent', cfg.agent] : []),
+      ],
       { stdio: 'ignore', timeout: 30_000 },
     );
   }
