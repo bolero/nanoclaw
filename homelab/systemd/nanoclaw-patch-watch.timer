@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Patch Watch every morning
+
+[Timer]
+OnCalendar=*-*-* 08:17:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

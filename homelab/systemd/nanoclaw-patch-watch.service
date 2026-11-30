@@ -1,0 +1,12 @@
+[Unit]
+Description=Patch Watch: homelab OS update report (one run, no model)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/nanoclaw/homelab/run-patch-watch.sh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/nanoclaw
+TimeoutStartSec=900
+StandardOutput=append:%h/nanoclaw/logs/patch-watch.log
+StandardError=append:%h/nanoclaw/logs/patch-watch.log
