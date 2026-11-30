@@ -24,6 +24,15 @@ describe('bridge policy', () => {
     expect(() => buildPolicy(cfg, { bono: sha256('x'), family: sha256('x') })).toThrow(/share a key/);
   });
 
+  it('gives a host script its declared lists, writable, and nothing else', () => {
+    const p = buildPolicy(cfg, { bono: sha256('k1'), links: sha256('k4') });
+    expect(p.callers[sha256('k4')]).toBe('links');
+    expect(p.reminders.links).toBeNull();
+    expect(p.readonly ?? []).not.toContain('links');
+    expect(p.omnifocus).not.toContain('links');
+    expect(p.notes.links).toBeUndefined();
+  });
+
   it('gives the dashboard read-only access to exactly what Today shows', () => {
     const p = buildPolicy(cfg, { bono: sha256('k1'), dashboard: sha256('k3') });
     expect(p.callers[sha256('k3')]).toBe('dashboard');

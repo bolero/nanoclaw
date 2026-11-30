@@ -1,0 +1,9 @@
+[Unit]
+Description=Run Reminders -> Karakeep every 30 minutes in the day
+
+[Timer]
+OnCalendar=*-*-* 07..21:05,35:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

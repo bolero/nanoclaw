@@ -1,0 +1,12 @@
+[Unit]
+Description=Reminders -> Karakeep: save read-later links (one run, local model)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/nanoclaw/homelab/run-reminders-links.sh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/nanoclaw
+TimeoutStartSec=900
+StandardOutput=append:%h/nanoclaw/logs/reminders-links.log
+StandardError=append:%h/nanoclaw/logs/reminders-links.log

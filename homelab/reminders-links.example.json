@@ -1,0 +1,17 @@
+{
+  "ollama": "http://mac-mini.example.ts.net:11434",
+  "model": "gemma4:26b-a4b",
+  "summary_hour": 18,
+  "timezone": "America/Los_Angeles",
+  "profiles": [
+    {
+      "handle": "alex",
+      "reminders_url": "https://mac-mini.example.ts.net/mcp",
+      "bridge_key_file": "~/.config/nanoclaw/links-bridge.key",
+      "karakeep_url": "http://karakeep-host:3011",
+      "karakeep_key_file": "~/.config/nanoclaw/karakeep-alex.key",
+      "skip_lists": ["Bills", "Omnifocus"],
+      "max_per_run": 20
+    }
+  ]
+}

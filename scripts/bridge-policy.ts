@@ -13,6 +13,8 @@
  *       (Google broker key: host host.docker.internal, path /google/mcp, file google-callers.json)
  *   pnpm exec tsx scripts/bridge-policy.ts add-dashboard-key
  *       (read-only key for scripts/dashboard-feed.ts, from home.yaml dashboard.tasks; file dashboard-bridge.key)
+ *   pnpm exec tsx scripts/bridge-policy.ts add-script-key <name>
+ *       (key for a host-side script in HOST_SCRIPTS, e.g. reminders-links; file <name>-bridge.key)
  *   pnpm exec tsx scripts/bridge-policy.ts show
  *
  * Files (0600): ~/.config/nanoclaw/bridge-callers.json, ~/.config/nanoclaw/bridge-policy.json
@@ -54,6 +56,15 @@ export interface BridgePolicy {
 export const DASHBOARD_CALLER = 'dashboard';
 export const DASHBOARD_KEY_FILE = path.join(DIR, 'dashboard-bridge.key');
 
+/**
+ * Host-side scripts with their own bridge key (kept in a 0600 file, never given to an agent) and
+ * what each may touch. `reminders: null` = every list.
+ */
+export const HOST_SCRIPTS: Record<string, { reminders: string[] | null }> = {
+  links: { reminders: null }, // scripts/reminders-links.ts: completes read-later reminders it saved to Karakeep
+};
+export const scriptKeyFile = (name: string): string => path.join(DIR, `${name}-bridge.key`);
+
 export const sha256 = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
 
 export function buildPolicy(cfg: HomeConfig, callers: Callers, now = new Date()): BridgePolicy {
@@ -61,7 +72,8 @@ export function buildPolicy(cfg: HomeConfig, callers: Callers, now = new Date())
   const dashboardTasks = cfg.dashboard?.tasks ?? {};
   for (const [agent, hash] of Object.entries(callers)) {
     const isDashboard = agent === DASHBOARD_CALLER && Object.keys(dashboardTasks).length > 0;
-    if (!isDashboard && !cfg.agents.includes(agent)) throw new Error(`caller "${agent}" is not an agent in home.yaml`);
+    if (!isDashboard && !HOST_SCRIPTS[agent] && !cfg.agents.includes(agent))
+      throw new Error(`caller "${agent}" is not an agent in home.yaml`);
     if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`caller "${agent}" has a malformed key hash`);
     if (byHash[hash]) throw new Error(`callers "${byHash[hash]}" and "${agent}" share a key`);
     byHash[hash] = agent;
@@ -73,6 +85,9 @@ export function buildPolicy(cfg: HomeConfig, callers: Callers, now = new Date())
     if (rl === null || rl.length) reminders[a] = rl;
     const nf = noteFoldersFor(cfg, a);
     if (nf === null || nf.length || cfg.notes.read_all.includes(a)) notes[a] = nf;
+  }
+  for (const [name, access] of Object.entries(HOST_SCRIPTS)) {
+    if (callers[name]) reminders[name] = access.reminders;
   }
   const omnifocus = cfg.agents.filter((a) => accessFor(cfg.omnifocus.used_by, a) !== 'none');
   const readonly: string[] = [];
@@ -182,6 +197,21 @@ function addDashboardKey(): void {
   );
 }
 
+/** Key for a host-side script (HOST_SCRIPTS): a 0600 file, no OneCLI, no agent holds it. */
+function addScriptKey(name: string): void {
+  if (!HOST_SCRIPTS[name]) throw new Error(`unknown script "${name}" (known: ${Object.keys(HOST_SCRIPTS).join(', ')})`);
+  const callers = readCallers();
+  if (callers[name]) throw new Error(`${name} already has a key; remove it from ${CALLERS_FILE} first`);
+  const key = crypto.randomBytes(32).toString('base64url');
+  const file = scriptKeyFile(name);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, key, { mode: 0o600, flag: 'wx' });
+  callers[name] = sha256(key);
+  writePrivate(CALLERS_FILE, callers);
+  build();
+  console.log(`${name} key written to ${file}; policy rebuilt (copy ${POLICY_FILE} to the bridge host)`);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flag = (n: string): string => {
@@ -199,6 +229,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
       addCaller(rest[0], flag('--onecli-agent'), target === 'google' ? 'host.docker.internal' : flag('--host'), target);
     } else if (cmd === 'add-dashboard-key') {
       addDashboardKey();
+    } else if (cmd === 'add-script-key') {
+      addScriptKey(rest[0]);
     } else if (cmd === 'show') {
       const p = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8')) as BridgePolicy;
       console.log(
