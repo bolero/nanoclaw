@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   addExtract,
+  consolidate,
+  tableMessages,
   type Extract,
   last4sInText,
   normIssuer,
@@ -74,5 +76,42 @@ describe('table', () => {
     expect(
       reminderCandidates(row, ['Chase Freedom payment, 1111', 'Chase Sapphire payment, 2222', 'Chase payment', 'PG&E']),
     ).toEqual(['Chase Freedom payment, 1111', 'Chase payment']);
+  });
+
+  it('merges a no-last-4 row into the single card, in any order, and folds US/U.S.', () => {
+    const rows = new Map<string, Row>();
+    addExtract(rows, ex({ issuer: 'Xfinity' }), 'Abhijeet', 'xfinity.com', '2026-11-17');
+    addExtract(rows, ex({ issuer: 'Comcast', last4: '0337' }), 'Abhijeet', 'xfinity.com', '2026-11-06');
+    addExtract(
+      rows,
+      ex({ issuer: 'U.S. Bank', card: 'checking', last4: '0485' }),
+      'Abhijeet',
+      'usbank.com',
+      '2026-09-26',
+    );
+    addExtract(
+      rows,
+      ex({ issuer: 'US Bank', card: 'checking', last4: '0485' }),
+      'Abhijeet',
+      'usbank.com',
+      '2026-11-28',
+    );
+    const list = consolidate(rows);
+    expect(list.map((r) => [r.title, r.mails])).toEqual([
+      ['US Bank checking 0485 - Abhijeet', 2],
+      ['Xfinity 0337 - Abhijeet', 2],
+    ]);
+  });
+  it('splits the table into app-sized messages', () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      title: `Issuer Card ${1000 + i} - Abhijeet`,
+      mails: 3,
+      last_seen: '2026-11-01',
+      reminder_candidates: ['Issuer payment'],
+    })) as Row[];
+    const msgs = tableMessages(rows);
+    expect(msgs.length).toBeGreaterThan(1);
+    expect(msgs.every((m) => m.length <= 1900)).toBe(true);
+    expect(msgs.join('\n').match(/^• /gm)).toHaveLength(60);
   });
 });
