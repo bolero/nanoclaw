@@ -1,0 +1,7 @@
+{
+  "reminders_url": "https://mac-mini.example.ts.net/mcp",
+  "notify": "alex",
+  "mailboxes": { "Alex": "personal", "Sam": "sam" },
+  "grace_days": 4,
+  "give_up_days": 14
+}

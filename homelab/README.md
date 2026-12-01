@@ -108,6 +108,12 @@ Give the mount only to a test group, never the group that reads outside messages
   ledger with undo; `family-plan.ts` (Bun) — meal plan and who drives the kids, read by the dashboard
   (`dashboard.family_plan`); `seerr.ts` (Bun) — film/TV search, requests for a named family member, pending
   approvals (Seerr URL in `seerr.url` beside it; the gateway injects the API key). Copy into `groups/<folder>/tools/`. Tests: run `bun test` inside the agent image.
+- **Bills payment check** (`scripts/bills-verify.ts`, timer 10:20 and 19:20): when a reminder in the `Bills`
+  list is marked done, the local model looks for that account's payment confirmation mail (the biller's own
+  domains, and any sender naming the biller, e.g. bank bill pay). Found: a "Payment confirmed" line on the
+  reminder. None after `grace_days`: one notice to the owner's app. Accounts from `bills.yaml` (or
+  `bills.proposed.yaml`, written by `scripts/bills-bootstrap.ts`); config `~/.config/nanoclaw/bills-verify.json`
+  (see `bills-verify.example.json`); bridge key `bills-bridge.key` (host script `bills`, `Bills` list only).
 - **Reminders → Karakeep** (`scripts/reminders-links.ts`, timer every 30 min 07:00–21:00): open reminders that only
   keep a web link ("🔗 …" share captures, or ones the local model calls read-later) are saved to Karakeep, annotated
   and completed; one daily Home notice with Undo rows (`[item] undo links:<id>` → the agent re-opens the reminder).

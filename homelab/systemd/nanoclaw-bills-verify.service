@@ -1,0 +1,13 @@
+[Unit]
+Description=Bills: check payment confirmation mail for reminders marked done (one run, local model)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/nanoclaw/homelab/run-bills-verify.sh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=MAIL_REVIEW_OLLAMA=http://mac-mini-m4.pirate-rohu.ts.net:11434
+WorkingDirectory=%h/nanoclaw
+TimeoutStartSec=1800
+StandardOutput=append:%h/nanoclaw/logs/bills-verify.log
+StandardError=append:%h/nanoclaw/logs/bills-verify.log

@@ -281,6 +281,7 @@ export function createNotes(row: Pick<Row, 'senders' | 'mails' | 'last_seen' | '
 
 export interface Payment {
   is_payment: boolean;
+  payee: string;
   last4: string;
   amount: string;
   paid_on: string;
@@ -291,19 +292,22 @@ export const PAYMENT_SCHEMA = {
   type: 'object',
   properties: {
     is_payment: { type: 'boolean' },
+    payee: { type: 'string' },
     last4: { type: 'string' },
     amount: { type: 'string' },
     paid_on: { type: 'string' },
     autopay: { type: 'boolean' },
   },
-  required: ['is_payment', 'last4', 'amount', 'paid_on', 'autopay'],
+  required: ['is_payment', 'payee', 'last4', 'amount', 'paid_on', 'autopay'],
 };
 
 export const PAYMENT_PROMPT = `You read one email and say whether it confirms that a payment to this account was received,
-posted or processed (including an autopay payment that was made). Statements, "payment due" reminders,
+posted, sent or processed (including an autopay payment that was made, and a bank or bill-pay
+confirmation of a payment sent to the company). Statements, "payment due" reminders,
 "autopay is scheduled" notices for a future date, offers and receipts for purchases are NOT confirmations.
 Reply JSON:
 - is_payment: true only for a confirmation of a payment made.
+- payee: the company the payment went to ("Chase", "PG&E"), else "".
 - last4: last 4 digits of the account or card the payment was for if shown, else "".
 - amount: the payment amount as shown ("$123.45"), else "".
 - paid_on: the payment date as YYYY-MM-DD if shown, else "".
@@ -331,6 +335,7 @@ export function parsePayment(raw: string, text: string, mailDate: string): Payme
   const flat = text.replace(/,/g, '');
   return {
     is_payment: true,
+    payee: cleanLine(o.payee ?? '', 60),
     last4: /^\d{4}$/.test(digits) && last4sInText(text).includes(digits) ? digits : '',
     amount: amountDigits && flat.includes(amountDigits) ? amount.slice(0, 20) : '',
     paid_on: /^\d{4}-\d{2}-\d{2}$/.test(String(o.paid_on ?? '')) ? String(o.paid_on) : mailDate,
@@ -338,11 +343,92 @@ export function parsePayment(raw: string, text: string, mailDate: string): Payme
   };
 }
 
-/** Does this confirmation belong to the row? A last 4 must agree; without one, only when the row is
+/** Does this confirmation belong to the row? A named payee must be the row's issuer (always required
+ *  for mail found by name, e.g. bank bill pay); a last 4 must agree; without one, only when the row is
  *  the person's single account with that issuer. */
-export function paymentFits(row: Pick<Row, 'issuer' | 'last4'>, p: Payment, sameIssuerRows: number): boolean {
+export function paymentFits(
+  row: Pick<Row, 'issuer' | 'last4'>,
+  p: Payment,
+  sameIssuerRows: number,
+  byName = false,
+): boolean {
+  const flat = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const payee = p.payee ? flat(normIssuer(p.payee)) : '';
+  const issuer = flat(row.issuer);
+  if (payee ? !(payee.includes(issuer) || issuer.includes(payee)) : byName) return false;
   if (row.last4 && p.last4) return row.last4 === p.last4;
   return sameIssuerRows === 1;
+}
+
+/** Gmail queries for payment confirmations: from the biller's own domains, and (byName) any sender
+ *  naming the biller, which catches bank bill pay and other sender addresses. The by-name query is last. */
+export function paymentQueries(row: Pick<Row, 'issuer' | 'senders'>, window: string, byName: boolean): string[] {
+  const out: string[] = [];
+  const domains = baseDomains(row.senders ?? []);
+  if (domains.length)
+    out.push(`${window} -in:spam from:(${domains.join(' OR ')}) (payment OR paid OR autopay OR "thank you")`);
+  if (byName) {
+    const names = [`"${row.issuer}"`, ...(row.issuer === 'Amex' ? ['"American Express"'] : [])];
+    out.push(
+      `${window} -in:spam -category:promotions (${names.join(' OR ')}) (payment OR paid OR "bill pay" OR billpay) ` +
+        `(received OR posted OR sent OR processed OR confirmation OR "thank you")`,
+    );
+  }
+  return out;
+}
+
+export interface FindCtx {
+  token(account: string): Promise<string>;
+  read(account: string, id: string): Promise<{ text: string; date: string }>;
+  classify(text: string): Promise<string>;
+  stats: { mails: number; confirmations: number; failed: number };
+}
+
+/** Confirmations for one account across its mailboxes, each mail read at most once. */
+export async function findPayments(
+  ctx: FindCtx,
+  row: Row,
+  rows: Row[],
+  byPerson: Map<string, string>,
+  window: string,
+  byName: boolean,
+): Promise<Payment[]> {
+  const flat = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const accounts = row.person.startsWith('Home')
+    ? [...new Set(byPerson.values())]
+    : [byPerson.get(row.person)].filter((x): x is string => !!x);
+  const queries = paymentQueries(row, window, byName);
+  const found: Payment[] = [];
+  for (const account of accounts) {
+    const people = [...byPerson.entries()].filter(([, acc]) => acc === account).map(([p]) => p);
+    const same = rows.filter(
+      (r) => flat(r.issuer) === flat(row.issuer) && (r.person.startsWith('Home') || people.includes(r.person)),
+    ).length;
+    const seen = new Set<string>();
+    try {
+      const t = await ctx.token(account);
+      for (const [qi, q] of queries.entries()) {
+        const named = byName && qi === queries.length - 1;
+        const params = new URLSearchParams({ q, maxResults: '15' });
+        const r = (await gmailJson(t, `/messages?${params}`)) as { messages?: { id: string }[] };
+        for (const m of r.messages ?? []) {
+          if (seen.has(m.id)) continue;
+          seen.add(m.id);
+          ctx.stats.mails += 1;
+          const { text, date } = await ctx.read(account, m.id);
+          const p = parsePayment(await ctx.classify(text), text, date);
+          if (p && paymentFits(row, p, same, named)) {
+            ctx.stats.confirmations += 1;
+            found.push(p);
+          }
+        }
+      }
+    } catch (err) {
+      ctx.stats.failed += 1;
+      console.error(`${account}: ${(err as Error).message}`);
+    }
+  }
+  return found;
 }
 
 export interface PaymentResult {
@@ -385,13 +471,13 @@ export function withPaymentLine(notes: string | undefined, line: string): string
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
-async function gmailJson(token: string, p: string): Promise<unknown> {
+export async function gmailJson(token: string, p: string): Promise<unknown> {
   const res = await fetch(`${GMAIL}${p}`, { headers: { authorization: `Bearer ${token}` }, redirect: 'error' });
   if (!res.ok) throw new Error(`Gmail error ${res.status}`);
   return res.json();
 }
 
-async function ollamaJson(
+export async function ollamaJson(
   base: string,
   model: string,
   user: string,
@@ -443,6 +529,23 @@ function args(argv: string[]) {
 const QUERY =
   '-in:spam -in:sent -category:promotions (statement OR "payment due" OR "payment is due" OR "bill is ready" OR "your bill" OR autopay OR "minimum payment" OR "amount due" OR "ending in")';
 
+export function mailCtx(tokens: GoogleTokens, ollama: string, model: string, stats: FindCtx['stats']): FindCtx {
+  return {
+    stats,
+    token: (account) => tokens.token(account, 'gmail.readonly'),
+    async read(account, id) {
+      const t = await tokens.token(account, 'gmail.readonly');
+      const msg = (await gmailJson(t, `/messages/${id}?format=full`)) as GmailMessage & { internalDate?: string };
+      const subject = cleanLine(header(msg, 'Subject') ?? '', 160);
+      return {
+        text: `Subject: ${subject}\n\n${preprocess(extractBody(msg.payload).text, 2500)}`,
+        date: new Date(Number(msg.internalDate ?? 0)).toISOString().slice(0, 10),
+      };
+    },
+    classify: (text) => ollamaJson(ollama, model, text, PAYMENT_PROMPT, PAYMENT_SCHEMA),
+  };
+}
+
 async function paymentCheck(file: string, url: string): Promise<void> {
   const argv = process.argv.slice(2);
   const a = args(argv);
@@ -466,43 +569,21 @@ async function paymentCheck(file: string, url: string): Promise<void> {
   const today = new Date().toISOString().slice(0, 10);
   const results: PaymentResult[] = [];
   const stats = { accounts: rows.length, mails: 0, confirmations: 0, updated: 0, missing_reminder: 0, failed: 0 };
-  const flat = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const byName = argv.includes('--by-name');
+  const resultsFile = path.join(process.cwd(), 'data', 'bills', 'payments.json');
+  const previous = fs.existsSync(resultsFile)
+    ? (JSON.parse(fs.readFileSync(resultsFile, 'utf8')) as { results: PaymentResult[] }).results
+    : [];
+  // --by-name reruns only the accounts the last check found nothing for, and keeps the rest.
+  const todo = byName
+    ? rows.filter((r) => previous.find((p) => p.title === createTitle(r))?.status === 'none_found')
+    : rows;
+  stats.accounts = todo.length;
+  const ctx = mailCtx(tokens, ollama, model, stats);
 
-  for (const row of rows) {
+  for (const row of todo) {
     const title = createTitle(row);
-    const accounts =
-      row.person === 'Home?' ? [...byPerson.values()] : [byPerson.get(row.person)].filter((x): x is string => !!x);
-    const domains = baseDomains(row.senders ?? []);
-    const found: Payment[] = [];
-    for (const account of domains.length ? accounts : []) {
-      const people = [...byPerson.entries()].filter(([, acc]) => acc === account).map(([p]) => p);
-      const same = rows.filter(
-        (r) => flat(r.issuer) === flat(row.issuer) && (r.person === 'Home?' || people.includes(r.person)),
-      ).length;
-      try {
-        const t = await tokens.token(account, 'gmail.readonly');
-        const q = new URLSearchParams({
-          q: `newer_than:${a.days}d -in:spam from:(${domains.join(' OR ')}) (payment OR paid OR autopay OR "thank you")`,
-          maxResults: '15',
-        });
-        const r = (await gmailJson(t, `/messages?${q}`)) as { messages?: { id: string }[] };
-        for (const m of r.messages ?? []) {
-          stats.mails += 1;
-          const msg = (await gmailJson(t, `/messages/${m.id}?format=full`)) as GmailMessage & { internalDate?: string };
-          const subject = cleanLine(header(msg, 'Subject') ?? '', 160);
-          const text = `Subject: ${subject}\n\n${preprocess(extractBody(msg.payload).text, 2500)}`;
-          const date = new Date(Number(msg.internalDate ?? 0)).toISOString().slice(0, 10);
-          const p = parsePayment(await ollamaJson(ollama, model, text, PAYMENT_PROMPT, PAYMENT_SCHEMA), text, date);
-          if (p && paymentFits(row, p, same)) {
-            stats.confirmations += 1;
-            found.push(p);
-          }
-        }
-      } catch (err) {
-        stats.failed += 1;
-        console.error(`${account}: ${(err as Error).message}`);
-      }
-    }
+    const found = await findPayments(ctx, row, rows, byPerson, `newer_than:${a.days}d`, byName);
     const res = paymentResult(row, title, found);
     results.push(res);
     const id = journal.find((j) => j.title === title)?.id;
@@ -519,9 +600,11 @@ async function paymentCheck(file: string, url: string): Promise<void> {
       stats.updated += 1;
     }
   }
-  const out = path.join(process.cwd(), 'data', 'bills', 'payments.json');
+  const merged = byName ? previous.map((p) => results.find((r) => r.title === p.title) ?? p) : results;
   if (!dryRun)
-    fs.writeFileSync(out, JSON.stringify({ checked: new Date().toISOString(), results }, null, 1), { mode: 0o600 });
+    fs.writeFileSync(resultsFile, JSON.stringify({ checked: new Date().toISOString(), results: merged }, null, 1), {
+      mode: 0o600,
+    });
   const count = (s: PaymentResult['status']) => results.filter((r) => r.status === s).length;
   console.log(
     JSON.stringify({

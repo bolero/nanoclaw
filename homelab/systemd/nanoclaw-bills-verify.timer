@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Bills payment confirmations twice a day
+
+[Timer]
+OnCalendar=*-*-* 10,19:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
