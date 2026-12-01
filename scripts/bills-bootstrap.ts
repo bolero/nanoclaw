@@ -288,6 +288,19 @@ export interface Payment {
   autopay: boolean;
   /** Set when the mail names the company but not which of several same-company accounts. */
   card_unknown?: boolean;
+  /** Sender address and masked subject of the mail (for the email map; no body). */
+  from?: string;
+  subject?: string;
+}
+
+/** Subject with numbers and amounts masked, for showing as a pattern. */
+export function maskSubject(subject: string): string {
+  return subject
+    .replace(/\$\s?[\d,]+(\.\d+)?/g, '$#')
+    .replace(/\d[\d,./-]*/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 70);
 }
 
 export const PAYMENT_SCHEMA = {
@@ -384,7 +397,7 @@ export function paymentQueries(row: Pick<Row, 'issuer' | 'senders'>, window: str
 
 export interface FindCtx {
   token(account: string): Promise<string>;
-  read(account: string, id: string): Promise<{ text: string; date: string }>;
+  read(account: string, id: string): Promise<{ text: string; date: string; from: string; subject: string }>;
   classify(text: string): Promise<string>;
   stats: { mails: number; confirmations: number; failed: number };
 }
@@ -420,8 +433,9 @@ export async function findPayments(
           if (seen.has(m.id)) continue;
           seen.add(m.id);
           ctx.stats.mails += 1;
-          const { text, date } = await ctx.read(account, m.id);
-          const p = parsePayment(await ctx.classify(text), text, date);
+          const { text, date, from, subject } = await ctx.read(account, m.id);
+          const parsed = parsePayment(await ctx.classify(text), text, date);
+          const p = parsed ? { ...parsed, from, subject: maskSubject(subject) } : null;
           const fit = p ? paymentFits(row, p, same, named) : 'no';
           if (p && fit === 'yes') {
             ctx.stats.confirmations += 1;
@@ -556,11 +570,85 @@ export function mailCtx(tokens: GoogleTokens, ollama: string, model: string, sta
       const subject = cleanLine(header(msg, 'Subject') ?? '', 160);
       return {
         text: `Subject: ${subject}\n\n${preprocess(extractBody(msg.payload).text, 2500)}`,
+        from: (parseAddress(header(msg, 'From')) ?? '').toLowerCase(),
+        subject,
         date: new Date(Number(msg.internalDate ?? 0)).toISOString().slice(0, 10),
       };
     },
     classify: (text) => ollamaJson(ollama, model, text, PAYMENT_PROMPT, PAYMENT_SCHEMA),
   };
+}
+
+/** Most common values first. */
+export function ranked(values: string[], max = 3): string[] {
+  const c = new Map<string, number>();
+  for (const v of values) if (v) c.set(v, (c.get(v) ?? 0) + 1);
+  return [...c.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, max)
+    .map(([v]) => v);
+}
+
+/** For the email map: per account, the exact statement senders (headers only) and the senders and
+ *  masked subjects of the payment confirmations the local model accepted. Nothing is changed. */
+async function evidence(file: string): Promise<void> {
+  const a = args(process.argv.slice(2));
+  const { parse } = await import('yaml');
+  const rows = ((parse(fs.readFileSync(file, 'utf8')) as { accounts?: Row[] }).accounts ?? []) as Row[];
+  const ollama = (process.env.MAIL_REVIEW_OLLAMA ?? 'http://localhost:11434').replace(/\/+$/, '');
+  const model = process.env.MAIL_REVIEW_MODEL ?? 'gemma4:26b-a4b';
+  const cfg = loadHomeConfig();
+  const tokens = new GoogleTokens(() => cfg.google_accounts.map((g) => g.id));
+  const byPerson = new Map(a.mailboxes.map((m) => [m.person, m.account]));
+  const stats = { mails: 0, confirmations: 0, failed: 0 };
+  const ctx = mailCtx(tokens, ollama, model, stats);
+  const out: Record<
+    string,
+    { due_from: string[]; done_from: string[]; done_subject: string[]; account_named: boolean }
+  > = {};
+  for (const row of rows) {
+    const title = createTitle(row);
+    const accounts = row.person.startsWith('Home')
+      ? [...new Set(byPerson.values())]
+      : [byPerson.get(row.person)].filter((x): x is string => !!x);
+    const due: string[] = [];
+    const domains = baseDomains(row.senders ?? []);
+    for (const account of domains.length ? accounts : []) {
+      const t = await tokens.token(account, 'gmail.readonly');
+      const q = new URLSearchParams({
+        q: `newer_than:${a.days}d from:(${domains.join(' OR ')}) ${QUERY}`,
+        maxResults: '10',
+      });
+      const r = (await gmailJson(t, `/messages?${q}`)) as { messages?: { id: string }[] };
+      for (const m of r.messages ?? []) {
+        const meta = (await gmailJson(t, `/messages/${m.id}?format=metadata&metadataHeaders=From`)) as GmailMessage;
+        due.push((parseAddress(header(meta, 'From')) ?? '').toLowerCase());
+      }
+    }
+    const found = await findPayments(ctx, row, rows, byPerson, `newer_than:${a.days}d`, true);
+    const sure = found.filter((p) => !p.card_unknown);
+    const use = sure.length ? sure : found;
+    out[title] = {
+      due_from: ranked(due),
+      done_from: ranked(use.map((p) => p.from ?? '')),
+      done_subject: ranked(
+        use.map((p) => p.subject ?? ''),
+        2,
+      ),
+      account_named: sure.length > 0,
+    };
+    console.log(`${Object.keys(out).length}/${rows.length}`);
+  }
+  const file2 = path.join(process.cwd(), 'data', 'bills', 'evidence.json');
+  fs.writeFileSync(file2, JSON.stringify({ at: new Date().toISOString(), accounts: out }, null, 1), { mode: 0o600 });
+  console.log(
+    JSON.stringify({
+      ...stats,
+      accounts: rows.length,
+      with_done: Object.values(out).filter((v) => v.done_from.length).length,
+      out: file2,
+    }),
+  );
 }
 
 async function paymentCheck(file: string, url: string): Promise<void> {
@@ -707,6 +795,8 @@ async function createReminders(file: string, url: string, list: string): Promise
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  const ei = argv.indexOf('--evidence');
+  if (ei >= 0) return evidence(argv[ei + 1]);
   const pi = argv.indexOf('--payments');
   if (pi >= 0) {
     const ri = argv.indexOf('--reminders');

@@ -10,6 +10,8 @@ import {
   paymentResult,
   withPaymentLine,
   consolidate,
+  maskSubject,
+  ranked,
   createNotes,
   createTitle,
   tableMessages,
@@ -189,5 +191,16 @@ describe('payment check', () => {
     expect(qs).toHaveLength(2);
     expect(qs[0]).toContain('from:(americanexpress.com)');
     expect(qs[1]).toContain('"American Express"');
+  });
+});
+
+describe('email map helpers', () => {
+  it('masks numbers and amounts in subjects', () => {
+    expect(maskSubject('We received your $1,234.56 payment for account ending 1111 on 11/03')).toBe(
+      'We received your $# payment for account ending # on #',
+    );
+  });
+  it('ranks by count', () => {
+    expect(ranked(['a', 'b', 'a', '', 'c', 'b', 'a'], 2)).toEqual(['a', 'b']);
   });
 });
