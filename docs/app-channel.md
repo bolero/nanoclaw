@@ -76,6 +76,23 @@ Change it with `ncl quiet-hours set [--enabled true|false] [--start HH:MM] [--en
 Agents may run `set` on a person's request; it is approval-gated, so the owner confirms on a card. Until the file
 exists, `APP_PUSH_QUIET_HOURS` (`21-7` or `off`) is the default.
 
+## Who may change what (rule for every agent-changeable setting)
+
+Any new setting an agent can change (pause, quiet hours, nudge caps, tone, check-in frequency) must follow this rule:
+
+- **Narrowing reach: an agent may do it** when a person asks, and tells them afterwards. Examples: pausing itself, longer
+  quiet hours, a lower daily cap, muting a category, fewer check-ins.
+- **Widening reach: owner only, through an approval card.** The agent can propose it; only the owner can say yes, from
+  a paired device. Examples: shorter or disabled quiet hours, a higher cap, urgent push (`APP_PUSH_URGENT_AGENTS`),
+  messaging outside the app (email, SMS, other people), contacting anyone new, spending money, new mounts, tools or
+  credentials, and changing who approves.
+- **Approval is never an agent tool.** Cards are answered only through `POST /actions` from a paired device. Agents
+  can't answer cards, issue pairing codes or register devices, and an agent's own "always allow" never covers a widening
+  change.
+- The card shows the exact change: setting, old value → new value, and who it affects.
+
+Today `ncl quiet-hours set` is approval-gated in both directions. That's stricter than this rule, and that's fine.
+
 ## Message categories and card lifecycle
 
 - `category` on each message: `brief`, `suggestion`, `done`, `failed`, `notice` or null. Agents set it with a hidden
