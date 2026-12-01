@@ -49,7 +49,9 @@ export function gmailDate(d: Date): string {
 /** Payments that count for a tick: paid no more than 3 days before it (autopay or paid early). */
 export function confirming(found: Payment[], completed: Date): Payment | undefined {
   const from = new Date(completed.getTime() - 3 * DAY).toISOString().slice(0, 10);
-  return [...found].filter((p) => p.paid_on >= from).sort((a, b) => a.paid_on.localeCompare(b.paid_on))[0];
+  const inWindow = [...found].filter((p) => p.paid_on >= from).sort((a, b) => a.paid_on.localeCompare(b.paid_on));
+  // A mail naming the right account wins; one that only names the company is accepted next to a tick.
+  return inWindow.find((p) => !p.card_unknown) ?? inWindow[0];
 }
 
 export type Decision =
@@ -74,7 +76,10 @@ export function decide(
 }
 
 export function confirmedLine(p: Payment): string {
-  return `Payment confirmed: ${p.paid_on}${p.amount ? ` ${p.amount}` : ''}${p.autopay ? ' (autopay)' : ''} — from mail.`;
+  return (
+    `Payment confirmed: ${p.paid_on}${p.amount ? ` ${p.amount}` : ''}${p.autopay ? ' (autopay)' : ''} — from mail` +
+    (p.card_unknown ? ' (names the company, not the account).' : '.')
+  );
 }
 
 /** Account for a completed reminder: by bootstrap id, then by any title that id has carried. */

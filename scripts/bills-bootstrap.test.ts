@@ -154,18 +154,26 @@ describe('payment check', () => {
     expect(bad).toMatchObject({ last4: '', amount: '', paid_on: '2026-11-04' });
     expect(parsePayment('{"is_payment":false}', text, '2026-11-04')).toBeNull();
   });
-  it('matches by last 4, or the single same-issuer account', () => {
+  it('matches by last 4, ignores a funding account, and is unsure between same-company cards', () => {
     const p = { is_payment: true, payee: '', last4: '', amount: '', paid_on: '2026-11-03', autopay: false };
-    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, { ...p, last4: '2222' }, 1)).toBe(false);
-    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, { ...p, last4: '1111' }, 3)).toBe(true);
-    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, p, 3)).toBe(false);
-    expect(paymentFits({ issuer: 'PG&E', last4: '' }, p, 1)).toBe(true);
+    const a = { issuer: 'Chase', last4: '1111' };
+    const b = { issuer: 'Chase', last4: '2222' };
+    expect(paymentFits(a, { ...p, last4: '2222' }, [a, b])).toBe('no');
+    expect(paymentFits(a, { ...p, last4: '1111' }, [a, b])).toBe('yes');
+    expect(paymentFits(a, { ...p, last4: '9876' }, [a])).toBe('yes'); // paid from a bank account
+    expect(paymentFits(a, p, [a, b])).toBe('unsure');
+    expect(paymentFits({ issuer: 'PG&E', last4: '' }, p, [{ last4: '' }])).toBe('yes');
   });
   it('compares with the last statement and writes one notes line', () => {
     const p = { is_payment: true, payee: '', last4: '', amount: '$10', paid_on: '2026-11-03', autopay: true };
     expect(paymentResult({ last_seen: '2026-11-01' }, 'X', [p]).status).toBe('paid');
     expect(paymentResult({ last_seen: '2026-11-20' }, 'X', [p]).status).toBe('not_since_statement');
     expect(paymentResult({ last_seen: '2026-11-20' }, 'X', []).status).toBe('none_found');
+    const unsure = paymentResult({ last_seen: '2026-11-01', issuer: 'Chase' }, 'X', [{ ...p, card_unknown: true }]);
+    expect(unsure.status).toBe('issuer_only');
+    expect(paymentLine(unsure, '2026-11-30')).toContain(
+      "latest payment to Chase 2026-11-03 $10, but the mail doesn't say",
+    );
     const line = paymentLine(paymentResult({ last_seen: '2026-11-01' }, 'X', [p]), '2026-11-30');
     expect(line).toBe('Payment check (2026-11-30): last confirmation 2026-11-03 $10 (autopay).');
     expect(withPaymentLine('From mail.\nPayment check (2026-11-01): old.', line)).toBe(`From mail.\n${line}`);
@@ -174,9 +182,9 @@ describe('payment check', () => {
 
   it('requires the payee for mail found by name, and builds both queries', () => {
     const p = { is_payment: true, payee: '', last4: '', amount: '', paid_on: '2026-11-03', autopay: false };
-    expect(paymentFits({ issuer: 'PG&E', last4: '' }, p, 1, true)).toBe(false);
-    expect(paymentFits({ issuer: 'PG&E', last4: '' }, { ...p, payee: 'Pacific Gas & Electric' }, 1, true)).toBe(true);
-    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, { ...p, payee: 'Citi', last4: '1111' }, 1)).toBe(false);
+    expect(paymentFits({ issuer: 'PG&E', last4: '' }, p, [], true)).toBe('no');
+    expect(paymentFits({ issuer: 'PG&E', last4: '' }, { ...p, payee: 'Pacific Gas & Electric' }, [], true)).toBe('yes');
+    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, { ...p, payee: 'Citi', last4: '1111' }, [])).toBe('no');
     const qs = paymentQueries({ issuer: 'Amex', senders: ['welcome.americanexpress.com'] }, 'newer_than:90d', true);
     expect(qs).toHaveLength(2);
     expect(qs[0]).toContain('from:(americanexpress.com)');

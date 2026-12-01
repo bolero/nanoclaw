@@ -18,6 +18,9 @@ describe('bills-verify', () => {
     const done = new Date('2026-12-10T18:00:00Z');
     expect(confirming([pay('2026-12-01'), pay('2026-12-08'), pay('2026-12-11')], done)?.paid_on).toBe('2026-12-08');
     expect(confirming([pay('2026-12-01')], done)).toBeUndefined();
+    const named = confirming([pay('2026-12-09', { card_unknown: true }), pay('2026-12-11')], done);
+    expect(named?.paid_on).toBe('2026-12-11');
+    expect(confirmedLine(pay('2026-12-09', { card_unknown: true }))).toContain('not the account');
   });
   it('alerts once after the grace period and gives up later', () => {
     expect(decide(undefined, pay('2026-12-10'), 1, 4, 14).kind).toBe('confirmed');

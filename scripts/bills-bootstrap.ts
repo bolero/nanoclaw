@@ -286,6 +286,8 @@ export interface Payment {
   amount: string;
   paid_on: string;
   autopay: boolean;
+  /** Set when the mail names the company but not which of several same-company accounts. */
+  card_unknown?: boolean;
 }
 
 export const PAYMENT_SCHEMA = {
@@ -343,21 +345,24 @@ export function parsePayment(raw: string, text: string, mailDate: string): Payme
   };
 }
 
-/** Does this confirmation belong to the row? A named payee must be the row's issuer (always required
- *  for mail found by name, e.g. bank bill pay); a last 4 must agree; without one, only when the row is
- *  the person's single account with that issuer. */
+/** Does this confirmation belong to the row?
+ *  - A named payee must be the row's issuer (required for mail found by name, e.g. bank bill pay).
+ *  - A last 4 that is this row's → yes; one that belongs to another same-issuer account → no. Any other
+ *    last 4 is usually the bank account the money came from, so it is ignored.
+ *  - Otherwise: yes when the row is the person's only account with that issuer, else "unsure". */
 export function paymentFits(
   row: Pick<Row, 'issuer' | 'last4'>,
   p: Payment,
-  sameIssuerRows: number,
+  sameIssuer: Pick<Row, 'last4'>[],
   byName = false,
-): boolean {
+): 'yes' | 'unsure' | 'no' {
   const flat = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '');
   const payee = p.payee ? flat(normIssuer(p.payee)) : '';
   const issuer = flat(row.issuer);
-  if (payee ? !(payee.includes(issuer) || issuer.includes(payee)) : byName) return false;
-  if (row.last4 && p.last4) return row.last4 === p.last4;
-  return sameIssuerRows === 1;
+  if (payee ? !(payee.includes(issuer) || issuer.includes(payee)) : byName) return 'no';
+  if (p.last4 && row.last4 && p.last4 === row.last4) return 'yes';
+  if (p.last4 && sameIssuer.some((r) => r.last4 === p.last4 && r !== row)) return 'no';
+  return sameIssuer.length <= 1 ? 'yes' : 'unsure';
 }
 
 /** Gmail queries for payment confirmations: from the biller's own domains, and (byName) any sender
@@ -403,7 +408,7 @@ export async function findPayments(
     const people = [...byPerson.entries()].filter(([, acc]) => acc === account).map(([p]) => p);
     const same = rows.filter(
       (r) => flat(r.issuer) === flat(row.issuer) && (r.person.startsWith('Home') || people.includes(r.person)),
-    ).length;
+    );
     const seen = new Set<string>();
     try {
       const t = await ctx.token(account);
@@ -417,10 +422,11 @@ export async function findPayments(
           ctx.stats.mails += 1;
           const { text, date } = await ctx.read(account, m.id);
           const p = parsePayment(await ctx.classify(text), text, date);
-          if (p && paymentFits(row, p, same, named)) {
+          const fit = p ? paymentFits(row, p, same, named) : 'no';
+          if (p && fit === 'yes') {
             ctx.stats.confirmations += 1;
             found.push(p);
-          }
+          } else if (p && fit === 'unsure') found.push({ ...p, card_unknown: true });
         }
       }
     } catch (err) {
@@ -433,19 +439,27 @@ export async function findPayments(
 
 export interface PaymentResult {
   title: string;
-  status: 'paid' | 'not_since_statement' | 'none_found';
+  status: 'paid' | 'not_since_statement' | 'issuer_only' | 'none_found';
   last_statement: string;
+  issuer?: string;
   paid_on?: string;
   amount?: string;
   autopay?: boolean;
 }
 
-export function paymentResult(row: Pick<Row, 'last_seen'>, title: string, found: Payment[]): PaymentResult {
-  const latest = [...found].sort((a, b) => b.paid_on.localeCompare(a.paid_on))[0];
+export function paymentResult(
+  row: Pick<Row, 'last_seen'> & Partial<Pick<Row, 'issuer'>>,
+  title: string,
+  found: Payment[],
+): PaymentResult {
+  const newest = (ps: Payment[]) => [...ps].sort((a, b) => b.paid_on.localeCompare(a.paid_on))[0];
+  const sure = newest(found.filter((p) => !p.card_unknown));
+  const latest = sure ?? newest(found);
   if (!latest) return { title, status: 'none_found', last_statement: row.last_seen };
   return {
     title,
-    status: latest.paid_on >= row.last_seen ? 'paid' : 'not_since_statement',
+    status: !sure ? 'issuer_only' : latest.paid_on >= row.last_seen ? 'paid' : 'not_since_statement',
+    issuer: row.issuer,
     last_statement: row.last_seen,
     paid_on: latest.paid_on,
     amount: latest.amount || undefined,
@@ -457,8 +471,11 @@ export function paymentLine(r: PaymentResult, today: string): string {
   const what =
     r.status === 'none_found'
       ? 'no payment confirmation mail found in 90 days'
-      : `last confirmation ${r.paid_on}${r.amount ? ` ${r.amount}` : ''}${r.autopay ? ' (autopay)' : ''}` +
-        (r.status === 'paid' ? '' : ` — none since the ${r.last_statement} statement`);
+      : r.status === 'issuer_only'
+        ? `latest payment to ${r.issuer ?? 'this company'} ${r.paid_on}${r.amount ? ` ${r.amount}` : ''}, ` +
+          `but the mail doesn't say which account`
+        : `last confirmation ${r.paid_on}${r.amount ? ` ${r.amount}` : ''}${r.autopay ? ' (autopay)' : ''}` +
+          (r.status === 'paid' ? '' : ` — none since the ${r.last_statement} statement`);
   return `Payment check (${today}): ${what}.`;
 }
 
@@ -611,18 +628,19 @@ async function paymentCheck(file: string, url: string): Promise<void> {
       ...stats,
       paid: count('paid'),
       not_since_statement: count('not_since_statement'),
+      issuer_only: count('issuer_only'),
       none_found: count('none_found'),
     }),
   );
   if (a.notify && !dryRun) {
-    const mark = { paid: '✓', not_since_statement: '⚠', none_found: '–' } as const;
+    const mark = { paid: '✓', not_since_statement: '⚠', issuer_only: '?', none_found: '–' } as const;
     const lines = results
       .sort((x, y) => x.status.localeCompare(y.status) || x.title.localeCompare(y.title))
       .map(
         (r) =>
           `${mark[r.status]} ${r.title}${r.paid_on ? ` · paid ${r.paid_on.slice(5)}${r.amount ? ` ${r.amount}` : ''}` : ''}`,
       );
-    const head = `**Bills: payment check**\n✓ paid since last statement ${count('paid')} · ⚠ none since statement ${count('not_since_statement')} · – no confirmation mail ${count('none_found')}. Also written to each reminder's notes.`;
+    const head = `**Bills: payment check**\n✓ paid since last statement ${count('paid')} · ⚠ none since statement ${count('not_since_statement')} · ? company paid, account not named ${count('issuer_only')} · – no confirmation mail ${count('none_found')}. Also written to each reminder's notes.`;
     const msgs: string[] = [];
     let cur = head;
     for (const l of lines) {
