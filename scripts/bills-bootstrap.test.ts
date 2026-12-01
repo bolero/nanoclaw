@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   addExtract,
   consolidate,
+  createNotes,
+  createTitle,
   tableMessages,
   type Extract,
   last4sInText,
@@ -113,5 +115,17 @@ describe('table', () => {
     expect(msgs.length).toBeGreaterThan(1);
     expect(msgs.every((m) => m.length <= 1900)).toBe(true);
     expect(msgs.join('\n').match(/^• /gm)).toHaveLength(60);
+  });
+
+  it('turns Home? into - Home and notes the reason', () => {
+    const row = {
+      title: 'PG&E - Home?',
+      person: 'Home?',
+      senders: ['pge.com'],
+      mails: 4,
+      last_seen: '2026-11-05',
+    } as Row;
+    expect(createTitle(row)).toBe('PG&E - Home');
+    expect(createNotes(row)).toContain('both inboxes');
   });
 });

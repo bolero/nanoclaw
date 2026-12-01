@@ -6,12 +6,18 @@
  *   pnpm exec tsx scripts/bills-bootstrap.ts --mailbox personal=Abhijeet --mailbox bavya=Bavya
  *     [--days 90] [--max 300] [--out ~/.config/nanoclaw/bills.proposed.yaml]
  *     [--reminders <bridge url>] [--notify <handle>]
+ *   pnpm exec tsx scripts/bills-bootstrap.ts --create <proposed.yaml> --reminders <bridge url> [--list Bills]
  *
  * One row per account: issuer + last 4 when the mail names it, else issuer + card. The person is
  * the mailbox it was seen in; an account seen in both mailboxes is marked "Home?" for the owner
  * to decide. With --reminders, each row gets the open "payment"/"bill" reminders whose title shares
  * the issuer (and last 4, when known) as candidates for the clean-up batch. With --notify, the
  * table is sent to that person's app (agents never see app notices).
+ *
+ * --create adds one reminder per proposed account to the Bills list (title only; the owner adds due
+ * dates and recurrence), with the bills-bridge.key that may write only that list. "Home?" becomes
+ * "- Home". Titles already in the list are skipped, so a rerun adds nothing twice. Created ids are
+ * journaled in data/bills/created.json.
  *
  * Env: MAIL_REVIEW_OLLAMA (http://localhost:11434), MAIL_REVIEW_MODEL (gemma4:26b-a4b).
  */
@@ -251,6 +257,20 @@ export function tableMessages(rows: Row[], max = 1900): string[] {
   return out;
 }
 
+export function createTitle(row: Pick<Row, 'title'>): string {
+  return row.title.replace(/ - Home\?$/, ' - Home');
+}
+
+export function createNotes(row: Pick<Row, 'senders' | 'mails' | 'last_seen' | 'person'>): string {
+  return [
+    `From statement mail: ${row.mails} in 90 days, last ${row.last_seen}.`,
+    row.senders.length ? `Senders: ${row.senders.join(', ')}` : '',
+    row.person === 'Home?' ? 'Seen in both inboxes; check whose it is.' : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 // ---------- real run ----------
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -307,8 +327,48 @@ function args(argv: string[]) {
 const QUERY =
   '-in:spam -in:sent -category:promotions (statement OR "payment due" OR "payment is due" OR "bill is ready" OR "your bill" OR autopay OR "minimum payment" OR "amount due" OR "ending in")';
 
+async function createReminders(file: string, url: string, list: string): Promise<void> {
+  const { parse } = await import('yaml');
+  const doc = parse(fs.readFileSync(file, 'utf8')) as { accounts?: Row[] };
+  const key = fs.readFileSync(path.join(os.homedir(), '.config', 'nanoclaw', 'bills-bridge.key'), 'utf8').trim();
+  const existing = (await mcpCall(url, key, 'reminders_in_list', { list_name: list, include_completed: false })) as {
+    items?: { title: string }[];
+  };
+  const have = new Set((existing.items ?? []).map((i) => i.title));
+  const journalFile = path.join(process.cwd(), 'data', 'bills', 'created.json');
+  fs.mkdirSync(path.dirname(journalFile), { recursive: true, mode: 0o700 });
+  const journal: { id?: string; title: string; at: string }[] = fs.existsSync(journalFile)
+    ? JSON.parse(fs.readFileSync(journalFile, 'utf8'))
+    : [];
+  let added = 0;
+  let skipped = 0;
+  for (const row of doc.accounts ?? []) {
+    const title = createTitle(row);
+    if (have.has(title)) {
+      skipped += 1;
+      continue;
+    }
+    const r = (await mcpCall(url, key, 'add_reminder', { title, list_name: list, notes: createNotes(row) })) as {
+      id?: string;
+    };
+    journal.push({ id: r.id, title, at: new Date().toISOString() });
+    have.add(title);
+    added += 1;
+  }
+  fs.writeFileSync(journalFile, JSON.stringify(journal, null, 1), { mode: 0o600 });
+  console.log(JSON.stringify({ added, skipped, list, journal: journalFile }));
+}
+
 async function main(): Promise<void> {
-  const a = args(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const ci = argv.indexOf('--create');
+  if (ci >= 0) {
+    const ri = argv.indexOf('--reminders');
+    const li = argv.indexOf('--list');
+    if (ri < 0) throw new Error('--create needs --reminders <bridge url>');
+    return createReminders(argv[ci + 1], argv[ri + 1], li >= 0 ? argv[li + 1] : 'Bills');
+  }
+  const a = args(argv);
   if (a.mailboxes.length === 0) throw new Error('give at least one --mailbox account=Person');
   const ollama = (process.env.MAIL_REVIEW_OLLAMA ?? 'http://localhost:11434').replace(/\/+$/, '');
   const model = process.env.MAIL_REVIEW_MODEL ?? 'gemma4:26b-a4b';

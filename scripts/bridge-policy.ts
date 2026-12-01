@@ -62,6 +62,7 @@ export const DASHBOARD_KEY_FILE = path.join(DIR, 'dashboard-bridge.key');
  */
 export const HOST_SCRIPTS: Record<string, { reminders: string[] | null }> = {
   links: { reminders: null }, // scripts/reminders-links.ts: completes read-later reminders it saved to Karakeep
+  bills: { reminders: ['Bills'] }, // scripts/bills-bootstrap.ts --create: adds account reminders to Bills
 };
 export const scriptKeyFile = (name: string): string => path.join(DIR, `${name}-bridge.key`);
 
