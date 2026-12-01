@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   addExtract,
+  baseDomains,
+  parsePayment,
+  paymentFits,
+  paymentLine,
+  paymentResult,
+  withPaymentLine,
   consolidate,
   createNotes,
   createTitle,
@@ -127,5 +133,41 @@ describe('table', () => {
     } as Row;
     expect(createTitle(row)).toBe('PG&E - Home');
     expect(createNotes(row)).toContain('both inboxes');
+  });
+});
+
+describe('payment check', () => {
+  const text = 'Thank you! We received your payment of $1,234.56 on Nov 3 for the card ending in 1111.';
+  it('keeps only last 4 and amount the mail shows', () => {
+    const p = parsePayment(
+      '{"is_payment":true,"last4":"1111","amount":"$1,234.56","paid_on":"2026-11-03","autopay":false}',
+      text,
+      '2026-11-04',
+    );
+    expect(p).toMatchObject({ last4: '1111', amount: '$1,234.56', paid_on: '2026-11-03' });
+    const bad = parsePayment(
+      '{"is_payment":true,"last4":"9999","amount":"$5.00","paid_on":"","autopay":true}',
+      text,
+      '2026-11-04',
+    );
+    expect(bad).toMatchObject({ last4: '', amount: '', paid_on: '2026-11-04' });
+    expect(parsePayment('{"is_payment":false}', text, '2026-11-04')).toBeNull();
+  });
+  it('matches by last 4, or the single same-issuer account', () => {
+    const p = { is_payment: true, last4: '', amount: '', paid_on: '2026-11-03', autopay: false };
+    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, { ...p, last4: '2222' }, 1)).toBe(false);
+    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, { ...p, last4: '1111' }, 3)).toBe(true);
+    expect(paymentFits({ issuer: 'Chase', last4: '1111' }, p, 3)).toBe(false);
+    expect(paymentFits({ issuer: 'PG&E', last4: '' }, p, 1)).toBe(true);
+  });
+  it('compares with the last statement and writes one notes line', () => {
+    const p = { is_payment: true, last4: '', amount: '$10', paid_on: '2026-11-03', autopay: true };
+    expect(paymentResult({ last_seen: '2026-11-01' }, 'X', [p]).status).toBe('paid');
+    expect(paymentResult({ last_seen: '2026-11-20' }, 'X', [p]).status).toBe('not_since_statement');
+    expect(paymentResult({ last_seen: '2026-11-20' }, 'X', []).status).toBe('none_found');
+    const line = paymentLine(paymentResult({ last_seen: '2026-11-01' }, 'X', [p]), '2026-11-30');
+    expect(line).toBe('Payment check (2026-11-30): last confirmation 2026-11-03 $10 (autopay).');
+    expect(withPaymentLine('From mail.\nPayment check (2026-11-01): old.', line)).toBe(`From mail.\n${line}`);
+    expect(baseDomains(['alerts.chase.com', 'chase.com', 'pge.com'])).toEqual(['chase.com', 'pge.com']);
   });
 });
