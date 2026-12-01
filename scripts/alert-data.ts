@@ -20,7 +20,7 @@ export function cleanAlertField(value: unknown, max: number): string {
 }
 
 export function formatAlert(
-  kind: 'triggered' | 'resolved',
+  kind: 'triggered' | 'resolved' | 'ok',
   endpoint: unknown,
   description: unknown,
   url: unknown,
@@ -28,7 +28,8 @@ export function formatAlert(
   const ep = cleanAlertField(endpoint, 100) || 'unknown';
   const desc = cleanAlertField(description, 300);
   const u = cleanAlertField(url, 300);
-  const head = kind === 'triggered' ? `ALERT: ${ep} is failing` : `RESOLVED: ${ep} recovered`;
+  const head =
+    kind === 'triggered' ? `ALERT: ${ep} is failing` : kind === 'ok' ? `OK: ${ep} succeeded` : `RESOLVED: ${ep} recovered`;
   const fields = [`endpoint: ${ep}`, `status: ${kind}`, desc && `details: ${desc}`, u && `url: ${u}`].filter(Boolean);
   return [`[Gatus] ${head}`, ALERT_PREFACE, '<alert_data>', ...fields, '</alert_data>'].join('\n');
 }

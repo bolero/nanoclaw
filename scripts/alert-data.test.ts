@@ -39,4 +39,10 @@ describe('alert data framing', () => {
   it('formats a recovery', () => {
     expect(formatAlert('resolved', 'plex', '', '')).toContain('RESOLVED: plex recovered');
   });
+
+  it('formats a success report', () => {
+    const msg = formatAlert('ok', 'gmail-bavya', '120 new messages', '');
+    expect(msg.split('\n')[0]).toBe('[Gatus] OK: gmail-bavya succeeded');
+    expect(msg).toContain('status: ok');
+  });
 });
