@@ -47,6 +47,9 @@ registerProviderContainerConfig('opencode', (ctx) => {
 
   const env: Record<string, string> = {
     XDG_DATA_HOME: '/opencode-xdg',
+    // OpenCode 1.18.25's file watcher freezes its server in the agent container (no heartbeats,
+    // no replies): every turn then dies on the stream-silence watchdog.
+    OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: 'true',
     NO_PROXY: mergeNoProxy(ctx.hostEnv.NO_PROXY, '127.0.0.1,localhost'),
     no_proxy: mergeNoProxy(ctx.hostEnv.no_proxy, '127.0.0.1,localhost'),
   };
