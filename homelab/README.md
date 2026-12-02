@@ -8,7 +8,7 @@ Plan doc: "Proactive Agent Plan — NanoClaw on Homelab" (Claude Docs).
 - NanoClaw v2 from `nanocoai/nanoclaw` (remote `upstream`), fork at `bolero/nanoclaw`.
 - Runtime: Docker Desktop. Gateway: OneCLI (`NANOCLAW_GATEWAY_PROVIDER=onecli`).
 - Claude: subscription via `claude setup-token`, stored in OneCLI (`authMode: oauth`). No API key.
-- Channel: Telegram, one owner DM, agent `bono` (provider `claude`).
+- Channel: the Bono app (`app`), agent `bono` (provider `claude`). Telegram was removed 2026-12-02 (`.claude/skills/add-telegram` re-adds it).
 - Host service: launchd `com.nanoclaw-v2-<slug>` (created by `nanoclaw.sh`).
 
 ## Verified
@@ -28,12 +28,12 @@ Plan doc: "Proactive Agent Plan — NanoClaw on Homelab" (Claude Docs).
 ## Gatus webhook sidecar
 
 `scripts/gatus-webhook.ts` receives `POST /alert` and injects the alert into the agent through
-`data/cli.sock` (the CLI admin channel), addressed to the target Telegram chat. No NanoClaw core
+`data/cli.sock` (the CLI admin channel), addressed to the target chat. No NanoClaw core
 changes. Debounce: repeat alerts per endpoint are dropped for `REPEAT_SUPPRESS_MIN`; a recovery is
 held `RESOLVE_DELAY_SEC` and dropped if the check re-triggers.
 
 First use needs one owner approval: the sender `cli:local` is unknown, so NanoClaw sends an approval
-card to the owner's Telegram DM. Approve it once.
+card to the owner's app chat. Approve it once.
 
 Setup:
 

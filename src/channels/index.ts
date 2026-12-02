@@ -7,5 +7,4 @@
 // self-registration import below.
 
 import './cli.js';
-import './telegram.js';
 import './app.js'; // nanoclaw:local (in-tree channel, no add-* skill)

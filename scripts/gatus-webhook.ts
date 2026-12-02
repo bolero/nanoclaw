@@ -4,15 +4,15 @@
  * Tiny HTTP server that turns alert POSTs into agent messages by writing
  * one JSON line to the CLI admin socket (data/cli.sock) with `to` set to the
  * target chat. Replies are delivered by the normal router/delivery path, so
- * the agent answers in that chat (e.g. Telegram).
+ * the agent answers in that chat (e.g. the app).
  *
  * Env:
  *   WEBHOOK_SECRET       required — shared secret, sent as `X-Webhook-Secret`
  *   WEBHOOK_HOST         bind address (default 127.0.0.1; use the Tailscale IP)
  *   WEBHOOK_PORT         default 8787
  *   PROXY_PROBE_HOST     where /health probes the Dockhand proxy (default 127.0.0.1)
- *   TARGET_CHANNEL_TYPE  default "telegram"
- *   TARGET_PLATFORM_ID   required — e.g. "telegram:8858403005"
+ *   TARGET_CHANNEL_TYPE  default "app"
+ *   TARGET_PLATFORM_ID   required — e.g. "app:HANDLE:AGENT"
  *   TARGET_THREAD_ID     optional — topic/thread id
  *   REPEAT_SUPPRESS_MIN  drop repeat "triggered" alerts per endpoint (default 30)
  *   RESOLVE_DELAY_SEC    hold "resolved" this long; cancelled if it re-triggers (default 90)
@@ -39,7 +39,7 @@ import { formatAlert as format } from './alert-data.js';
 const SECRET = process.env.WEBHOOK_SECRET ?? '';
 const HOST = process.env.WEBHOOK_HOST ?? '127.0.0.1';
 const PORT = Number(process.env.WEBHOOK_PORT ?? 8787);
-const CHANNEL_TYPE = process.env.TARGET_CHANNEL_TYPE ?? 'telegram';
+const CHANNEL_TYPE = process.env.TARGET_CHANNEL_TYPE ?? 'app';
 const PLATFORM_ID = process.env.TARGET_PLATFORM_ID ?? '';
 const THREAD_ID = process.env.TARGET_THREAD_ID ?? null;
 const REPEAT_MS = Number(process.env.REPEAT_SUPPRESS_MIN ?? 30) * 60_000;
