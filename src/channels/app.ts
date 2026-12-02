@@ -40,6 +40,7 @@ import { normalizeOptions, type RawOption } from './ask-question.js';
 import { isQuietNow, readQuietHours } from '../quiet-hours.js';
 import { registerChannelAdapter } from './channel-registry.js';
 import { createAppHttpServer, EventHub, type AppApiDeps, type ConversationSummary } from './app/http.js';
+import { HESTIA_ENV_KEYS, hestiaReply, readHestiaConfig, type HestiaConfig } from './app/hestia.js';
 import { conversationOwner, parseConversationId } from './app/ids.js';
 import { getAppStore } from './app/instance.js';
 import {
@@ -89,6 +90,7 @@ const ENV_KEYS = [
   'APP_PUSH_QUIET_HOURS',
   'APP_PUSH_URGENT_AGENTS',
   'APP_DASHBOARD_FILE',
+  ...HESTIA_ENV_KEYS,
 ];
 
 export interface AppChannelConfig {
@@ -99,6 +101,8 @@ export interface AppChannelConfig {
   push?: PushConfig | null;
   /** JSON written by a dashboard collector (default: <store>/dashboard.json). */
   dashboardFile?: string | null;
+  /** Conversation answered by the host with a local model only (nanoclaw:local). */
+  hestia?: HestiaConfig | null;
 }
 
 /** What delivery needs from APNs; ApnsClient in production, a stub in tests. */
@@ -147,6 +151,7 @@ export function readAppChannelConfig(): AppChannelConfig | null {
     publicUrl: (get('APP_CHANNEL_PUBLIC_URL') || '').replace(/\/+$/, '') || null,
     push,
     dashboardFile: get('APP_DASHBOARD_FILE')?.replace(/^~(?=\/)/, os.homedir()) ?? null,
+    hestia: readHestiaConfig(get),
   };
 }
 
@@ -218,9 +223,11 @@ export function createAppAdapter(
     }
     const title = agent?.name ?? 'Bono';
     const body =
-      message.kind === 'card' && message.card
-        ? previewLine(`${message.card.title}: ${message.card.question}`)
-        : previewLine(message.text) || (message.files.length ? 'Sent an attachment' : 'New message');
+      config.hestia && agent?.folder === config.hestia.folder
+        ? 'New message' // never preview a private answer on the lock screen or through Apple
+        : message.kind === 'card' && message.card
+          ? previewLine(`${message.card.title}: ${message.card.question}`)
+          : previewLine(message.text) || (message.files.length ? 'Sent an attachment' : 'New message');
     const payload = {
       aps: {
         alert: { title, body },
@@ -323,6 +330,30 @@ export function createAppAdapter(
     });
   }
 
+  async function answerHestia(
+    hestia: HestiaConfig,
+    conversationId: string,
+    handle: string,
+    text: string,
+    hasAttachments: boolean,
+  ): Promise<void> {
+    const reply = await hestiaReply(hestia, handle, text, hasAttachments);
+    const message = store.insertMessage({
+      id: newId('out'),
+      conversationId,
+      userHandle: handle,
+      direction: 'out',
+      kind: 'text',
+      text: reply.text,
+      card: null,
+      files: [],
+      senderName: 'Hestia',
+      failure: reply.failure,
+    });
+    hub.publishMessage(message);
+    await notify(message);
+  }
+
   const deps: AppApiDeps = {
     store,
     dashboard: dashboardFor,
@@ -356,6 +387,12 @@ export function createAppAdapter(
         failure: false,
       });
       hub.publishMessage(message);
+
+      if (config.hestia && parseConversationId(conversationId)?.folder === config.hestia.folder) {
+        // Answered here: the message goes to no router, container or agent session.
+        void answerHestia(config.hestia, conversationId, device.userHandle, text, attachments.length > 0);
+        return message;
+      }
 
       await setupConfig.onInbound(conversationId, null, {
         id,
