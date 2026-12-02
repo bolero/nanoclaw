@@ -40,7 +40,14 @@ import { normalizeOptions, type RawOption } from './ask-question.js';
 import { isQuietNow, readQuietHours } from '../quiet-hours.js';
 import { registerChannelAdapter } from './channel-registry.js';
 import { createAppHttpServer, EventHub, type AppApiDeps, type ConversationSummary } from './app/http.js';
-import { HESTIA_ENV_KEYS, hestiaReply, readHestiaConfig, type HestiaConfig } from './app/hestia.js';
+import {
+  HESTIA_ENV_KEYS,
+  HESTIA_PRIVATE_TTL_MS,
+  HESTIA_TEXT,
+  hestiaReply,
+  readHestiaConfig,
+  type HestiaConfig,
+} from './app/hestia.js';
 import { conversationOwner, parseConversationId } from './app/ids.js';
 import { getAppStore } from './app/instance.js';
 import {
@@ -185,7 +192,8 @@ export function createAppAdapter(
   store: AppStore = getAppStore(),
   pushSender?: PushSender | null,
 ): ChannelAdapter {
-  const hub = new EventHub();
+  const hub = new EventHub((m) => store.present(m));
+  const privateTimers = new Set<NodeJS.Timeout>();
   let setupConfig: ChannelSetup | null = null;
   let server: ReturnType<typeof createAppHttpServer> | null = null;
   let push: PushSender | null = pushSender ?? null;
@@ -344,12 +352,22 @@ export function createAppAdapter(
       userHandle: handle,
       direction: 'out',
       kind: 'text',
-      text: reply.text,
+      text: reply.private ? HESTIA_TEXT.deleted : reply.text,
       card: null,
       files: [],
       senderName: 'Hestia',
       failure: reply.failure,
     });
+    if (reply.private) {
+      store.holdPrivateText(message.id, reply.text, Date.now() + HESTIA_PRIVATE_TTL_MS);
+      const timer = setTimeout(() => {
+        privateTimers.delete(timer);
+        const dropped = store.dropPrivateText(message.id);
+        if (dropped) hub.publishMessage(dropped);
+      }, HESTIA_PRIVATE_TTL_MS);
+      timer.unref();
+      privateTimers.add(timer);
+    }
     hub.publishMessage(message);
     await notify(message);
   }
@@ -504,6 +522,8 @@ export function createAppAdapter(
 
     async teardown(): Promise<void> {
       hub.closeAll();
+      for (const timer of privateTimers) clearTimeout(timer);
+      privateTimers.clear();
       if (!pushSender) {
         push?.close();
         push = null;

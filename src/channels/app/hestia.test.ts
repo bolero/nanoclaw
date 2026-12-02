@@ -4,12 +4,13 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelAdapter, ChannelSetup } from '../adapter.js';
 import { createAppAdapter } from '../app.js';
 import { setAppStoreForTests } from './instance.js';
-import { HESTIA_TEXT, hestiaReply, readHestiaConfig } from './hestia.js';
+import { HESTIA_PRIVATE_TTL_MS, HESTIA_TEXT, hestiaReply, readHestiaConfig, type HestiaConfig } from './hestia.js';
+import { demoRecords, mayRead } from './hestia-records.js';
 import { AppStore } from './store.js';
 import { lookup } from '../../cli/registry.js';
 import { allocateFreePort } from '../../test-utils/free-port.js';
@@ -45,7 +46,20 @@ afterEach(() => {
   seen.length = 0;
 });
 
-const config = () => ({ folder: 'hestia', users: ['alex'], ollamaUrl, model: 'm' });
+const auditFile = path.join(dir, 'audit.jsonl');
+const config = () => ({
+  folder: 'hestia',
+  users: ['alex'],
+  ollamaUrl,
+  model: 'm',
+  children: [] as string[],
+  records: null as HestiaConfig['records'],
+  auditFile,
+});
+const demo = () => ({ ...config(), records: demoRecords });
+const pick = (i: string, record: string, field: string) => () => ({
+  json: { message: { content: JSON.stringify({ intent: i, record, field }) } },
+});
 
 describe('hestia config', () => {
   it('is off unless folder, users and url are all set', () => {
@@ -99,6 +113,61 @@ describe('hestia replies', () => {
   });
 });
 
+describe('hestia records', () => {
+  it('answers a lookup privately, with titles and labels but no value in the prompt or audit', async () => {
+    respond = pick('lookup', 'demo-passport', 'number');
+    const reply = await hestiaReply(demo(), 'alex', 'passport number?', false);
+    expect(reply).toEqual({ text: 'Demo passport, number: DEMO-000123', failure: false, private: true });
+    expect(JSON.stringify(seen)).toContain('Demo passport');
+    expect(JSON.stringify(seen)).not.toContain('DEMO-000123');
+    const lines = fs.readFileSync(auditFile, 'utf8');
+    expect(lines).toContain('"record":"demo-passport"');
+    expect(lines).not.toContain('DEMO-000123');
+    expect(lines).not.toContain('passport number?');
+  });
+
+  it('answers expiry and list privately', async () => {
+    respond = pick('expiry', 'demo-car', 'none');
+    expect(await hestiaReply(demo(), 'alex', 'x', false)).toMatchObject({
+      text: 'Demo car insurance expires 2027-01-31.',
+      private: true,
+    });
+    respond = pick('list', 'none', 'none');
+    expect((await hestiaReply(demo(), 'alex', 'x', false)).private).toBe(true);
+  });
+
+  it("never offers, lists or reads another person's record, even if the model picks it", async () => {
+    respond = pick('lookup', 'demo-other', 'number');
+    expect((await hestiaReply(demo(), 'alex', 'x', false)).text).toBe(HESTIA_TEXT.noRecord);
+    respond = pick('list', 'none', 'none');
+    expect((await hestiaReply(demo(), 'alex', 'x', false)).text).not.toContain('someone else');
+    expect(JSON.stringify(seen)).not.toContain('demo-other');
+    const record = { id: 'r', title: 't', person: 'kid', fields: [] };
+    expect(mayRead('alex', ['kid'], record)).toBe(true);
+    expect(mayRead('alex', [], record)).toBe(false);
+  });
+
+  it("refuses a field the record doesn't have and an unmatched record", async () => {
+    for (const [r, f] of [
+      ['demo-passport', 'phone'],
+      ['none', 'number'],
+      ['invented', 'number'],
+    ]) {
+      respond = pick('lookup', r!, f!);
+      expect((await hestiaReply(demo(), 'alex', 'x', false)).text).toBe(HESTIA_TEXT.noRecord);
+    }
+  });
+
+  it('fails closed when records cannot be read or the audit line cannot be written', async () => {
+    respond = pick('lookup', 'demo-passport', 'number');
+    const broken = { list: demoRecords('alex').list, read: () => Promise.reject(new Error('down')) };
+    expect((await hestiaReply({ ...config(), records: () => broken }, 'alex', 'x', false)).text).toBe(
+      HESTIA_TEXT.recordsFailed,
+    );
+    expect((await hestiaReply({ ...demo(), auditFile: dir }, 'alex', 'x', false)).text).toBe(HESTIA_TEXT.recordsFailed);
+  });
+});
+
 describe('hestia in the app channel', () => {
   const sent: any[] = [];
   const routed: string[] = [];
@@ -128,7 +197,7 @@ describe('hestia in the app channel', () => {
       urgentAgents: ['hestia'],
       timezone: 'UTC',
     };
-    adapter = createAppAdapter({ port, host: '127.0.0.1', publicUrl: null, push, hestia: config() }, store, {
+    adapter = createAppAdapter({ port, host: '127.0.0.1', publicUrl: null, push, hestia: demo() }, store, {
       async send(_t, _e, payload) {
         sent.push(payload);
         return { ok: true, status: 200 };
@@ -189,8 +258,51 @@ describe('hestia in the app channel', () => {
       await new Promise((r) => setTimeout(r, 25));
       last = store.lastMessage('app:alex:hestia');
     }
-    expect(last).toMatchObject({ direction: 'out', text: HESTIA_TEXT.help, senderName: 'Hestia' });
+    expect(last).toMatchObject({ direction: 'out', text: HESTIA_TEXT.connected, senderName: 'Hestia' });
     expect(routed).toEqual(['app:alex:bono']);
     expect(seen).toHaveLength(1);
+  });
+
+  it('keeps a value in memory only: served to the owner, absent from disk, gone after 10 minutes', async () => {
+    const get = async (p: string) =>
+      (await (await fetch(`${base}${p}`, { headers: { authorization: `Bearer ${token}` } })).json()) as any;
+    respond = pick('lookup', 'demo-passport', 'number');
+    const before = store.latestRev();
+    const stream = new AbortController();
+    const events = await fetch(`${base}/v1/events?after=${before}`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: stream.signal,
+    });
+    const reader = events.body!.getReader();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.now() });
+    try {
+      await post('app:alex:hestia', 'passport number?');
+      let live = '';
+      while (!live.includes('DEMO-000123')) live += new TextDecoder().decode((await reader.read()).value);
+      expect(live).toContain('"expiresAt"');
+
+      const page = `/v1/conversations/${encodeURIComponent('app:alex:hestia')}/messages`;
+      const held = (await get(`/v1/sync?after=${before}`)).messages.find((m: any) => m.direction === 'out');
+      expect(held.text).toContain('DEMO-000123');
+      expect(JSON.stringify(await get(page))).toContain('DEMO-000123');
+      // Lists and other readers only ever see the placeholder.
+      expect(store.getMessage(held.id)!.text).toBe(HESTIA_TEXT.deleted);
+      expect(JSON.stringify(await get('/v1/conversations'))).not.toContain('DEMO-000123');
+      expect(JSON.stringify(await get('/v1/feed'))).not.toContain('DEMO-000123');
+      // A later write to the row must not copy the value into it.
+      store.setArchived(held.id, true);
+      expect(JSON.stringify(sent)).not.toContain('DEMO-000123');
+
+      await vi.advanceTimersByTimeAsync(HESTIA_PRIVATE_TTL_MS + 1000);
+      const after = (await get(`/v1/sync?after=${held.rev}`)).messages.find((m: any) => m.id === held.id);
+      expect(after.text).toBe(HESTIA_TEXT.deleted);
+      expect(after.expiresAt).toBeUndefined();
+      expect(JSON.stringify(await get(page))).not.toContain('DEMO-000123');
+    } finally {
+      vi.useRealTimers();
+      stream.abort();
+    }
+    for (const f of fs.readdirSync(dir).filter((n) => n.startsWith('app.db')))
+      expect(fs.readFileSync(path.join(dir, f)).includes('DEMO-000123')).toBe(false);
   });
 });

@@ -101,6 +101,8 @@ export class EventHub {
   private readonly clients = new Map<string, Set<http.ServerResponse>>();
   private readonly liveDevices = new Map<string, number>();
 
+  constructor(private readonly present: (m: AppMessage) => AppMessage = (m) => m) {}
+
   add(userHandle: string, res: http.ServerResponse, deviceId?: string): void {
     let set = this.clients.get(userHandle);
     if (!set) {
@@ -128,7 +130,7 @@ export class EventHub {
   }
 
   publishMessage(message: AppMessage): void {
-    this.send(message.userHandle, 'message', message, message.rev);
+    this.send(message.userHandle, 'message', this.present(message), message.rev);
   }
 
   publishTyping(userHandle: string, conversationId: string, status: string | null): void {
@@ -214,7 +216,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       }
       if (method === 'GET') {
         const messages = deps.store.conversationPage(conversationId, url.searchParams.get('before'), limitParam(url));
-        return json(res, 200, { messages });
+        return json(res, 200, { messages: messages.map((m) => deps.store.present(m)) });
       }
       if (method === 'POST') {
         const body = await readJson(req);
@@ -240,7 +242,11 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       const limit = limitParam(url, 500);
       const messages = deps.store.syncForUser(handle, after, limit);
       const rev = messages.length ? messages[messages.length - 1]!.rev : after;
-      return json(res, 200, { messages, rev, more: messages.length === limit });
+      return json(res, 200, {
+        messages: messages.map((m) => deps.store.present(m)),
+        rev,
+        more: messages.length === limit,
+      });
     }
 
     if (method === 'POST' && route[0] === 'actions' && route.length === 1) {
@@ -376,7 +382,8 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     // Replay anything the client missed, then go live.
     const lastId = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? 'NaN');
     if (Number.isFinite(lastId)) {
-      for (const message of deps.store.syncForUser(handle, lastId, 500)) {
+      for (const row of deps.store.syncForUser(handle, lastId, 500)) {
+        const message = deps.store.present(row);
         res.write(`id: ${message.rev}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
       }
     }

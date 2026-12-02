@@ -93,6 +93,8 @@ export interface AppMessage {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Set only while a private text is held in memory: clients must drop the text then and never save it. */
+  expiresAt?: string;
 }
 
 export type Feedback = 'useful' | 'not_useful';
@@ -250,6 +252,8 @@ export class AppStore {
   readonly db: Database.Database;
   readonly filesDir: string;
   readonly avatarsDir: string;
+  /** Private texts by message id. Memory only: the row holds a placeholder, so no file or backup has the text. */
+  private readonly privateTexts = new Map<string, { text: string; expiresAt: number }>();
 
   constructor(readonly dir: string) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -449,6 +453,26 @@ export class AppStore {
         createdAt,
       );
     return this.getMessage(msg.id)!;
+  }
+
+  /** Hold the real text of a message in memory until `expiresAt` (ms). */
+  holdPrivateText(id: string, text: string, expiresAt: number): void {
+    this.privateTexts.set(id, { text, expiresAt });
+  }
+
+  /** Forget a private text; bumps rev so clients that kept it get the placeholder. */
+  dropPrivateText(id: string): AppMessage | null {
+    return this.privateTexts.delete(id) ? this.updateMessage(id, {}) : null;
+  }
+
+  /**
+   * The message as its own person may see it right now. Only the paths that send messages to a
+   * paired device call this; every other reader (and every write) sees the placeholder.
+   */
+  present(m: AppMessage, now = Date.now()): AppMessage {
+    const held = this.privateTexts.get(m.id);
+    if (!held || held.expiresAt <= now) return m;
+    return { ...m, text: held.text, expiresAt: new Date(held.expiresAt).toISOString() };
   }
 
   getMessage(id: string): AppMessage | null {
