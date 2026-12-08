@@ -122,6 +122,17 @@ Give the mount only to a test group, never the group that reads outside messages
 - **Local mail review** (`scripts/mail-review-local.ts`, timer every 15 min): classifies new mail with a local model
   (Ollama), one mailbox at a time under a lock. Profiles in `~/.config/nanoclaw/mail-review.json` (one per person:
   handle, Gmail account, optional own task bridges); state in `data/mail-review/<handle>/`.
+- **Shared app chat** (`ncl app share --name family --agent family --users bolero,bavya` + `.env`
+  `APP_SHARED_CONVERSATIONS=app:family=bolero,bavya`): one Family chat both parents see, answered by the family agent
+  (wire it with an `@pip` engage pattern and `accumulate`). Members list, read, post, sync and stream it and get
+  pushes for each other's messages; anyone else gets 404.
+- **Asker stamp on agent messages** (`askedBy` / `askedIn`, shown to the receiver as `asked_by` / `asked_in`): set by
+  the host, never by the sender. `askedBy` is the user whose messages woke the sending agent and were in progress when
+  it wrote; null for scheduled runs or when two people were in play. Personal assistants answer the family agent's
+  `[lookup]` only when `asked_by` is their own person, so a shared chat can use the asker's own mail without leaking it.
+- **`household` MCP** (relay-server on ubuntu-01, `https://relay-next.bhlr.dev/mcp`): Spaces (Markdown brief + change
+  log), kid classes, the Driver Matrix, the Family Handbook and store-routed shopping. Per-agent `X-Caller-Key` from
+  OneCLI (host `relay-next.bhlr.dev`, path `/mcp`); relay-server keeps only the hashes.
 
 ## Rules for this install
 
