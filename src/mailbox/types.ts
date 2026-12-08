@@ -110,8 +110,9 @@ export interface InboundMailbox {
   markDeliveryFailed(messageOutId: string): void;
   getInboundSourceSessionId(messageId: string): string | null;
   /**
-   * Distinct `senderId`s of the given inbound chat rows (channel messages only, never
-   * agent-to-agent mail or session echoes). Host-written content, so it is trustworthy.
+   * Distinct `senderId`s of the given inbound chat rows that woke the agent (channel
+   * messages only: never agent-to-agent mail, session echoes, or context-only rows that
+   * did not trigger it). Host-written content, so it is trustworthy.
    */
   getChatSenderIds(messageIds: readonly string[]): string[];
   getMostRecentPeerSourceSessionId(peerAgentGroupId: string): string | null;

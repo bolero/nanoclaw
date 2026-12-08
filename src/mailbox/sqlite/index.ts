@@ -219,7 +219,7 @@ export function wrapSqliteInbound(db: Database.Database, nextSequence = () => ne
     getChatSenderIds: (messageIds) => {
       const senders = new Set<string>();
       const stmt = db.prepare(
-        "SELECT content FROM messages_in WHERE id = ? AND kind = 'chat' AND (channel_type IS NULL OR channel_type NOT IN ('agent', 'session-echo'))",
+        "SELECT content FROM messages_in WHERE id = ? AND kind = 'chat' AND trigger = 1 AND (channel_type IS NULL OR channel_type NOT IN ('agent', 'session-echo'))",
       );
       for (const id of messageIds) {
         const row = stmt.get(id) as { content: string } | undefined;

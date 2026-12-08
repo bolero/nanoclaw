@@ -291,7 +291,7 @@ describe('routeAgentMessage return-path', () => {
   });
 
   describe('askedBy: who the sending agent was answering', () => {
-    async function chatIn(id: string, senderId: string, ts: string) {
+    async function chatIn(id: string, senderId: string, ts: string, trigger = true) {
       await writeSessionMessage(A, S1.id, {
         id,
         kind: 'chat',
@@ -299,6 +299,7 @@ describe('routeAgentMessage return-path', () => {
         platformId: 'app:family',
         channelType: 'app',
         content: JSON.stringify({ text: 'q', senderId }),
+        trigger,
       });
     }
     function outbound(id: string, ts: string, acks: Array<[string, string, string]>) {
@@ -331,6 +332,16 @@ describe('routeAgentMessage return-path', () => {
         ['m-bavya', 'completed', '2026-12-08 11:00:09'],
       ]);
       expect(await resolveAskedBy(S1, 'out-2')).toBeNull();
+    });
+
+    it('ignores context-only chatter that did not wake the agent (the other parent talking without @pip)', async () => {
+      await chatIn('ctx-bavya', 'app:bavya', '2026-12-08T13:00:00.000Z', false);
+      await chatIn('ask-bolero', 'app:bolero', '2026-12-08T13:00:05.000Z');
+      outbound('out-4', '2026-12-08 13:00:10', [
+        ['ctx-bavya', 'processing', '2026-12-08 13:00:06'],
+        ['ask-bolero', 'processing', '2026-12-08 13:00:06'],
+      ]);
+      expect(await resolveAskedBy(S1, 'out-4')).toBe('app:bolero');
     });
 
     it('is null for a scheduled run, and routed messages carry it', async () => {
