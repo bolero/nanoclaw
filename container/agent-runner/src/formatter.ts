@@ -273,8 +273,14 @@ function formatSingleChat(msg: MessageInRow): string {
   const appContextSuffix = formatAppContext(content.app_context);
 
   const fromAttr = originAttr(msg);
+  // Host-stamped chat an agent-to-agent message was sent from (see ASKED_IN_FIELD in the host's
+  // agent-route.ts); "none" for scheduled or chat-less sessions. Only agent rows carry it.
+  const askedInAttr =
+    msg.channel_type === 'agent' && content.askedIn !== undefined
+      ? ` asked_in="${escapeXml(typeof content.askedIn === 'string' ? content.askedIn : 'none')}"`
+      : '';
 
-  return `<message${idAttr}${fromAttr} sender="${escapeXml(sender)}" time="${escapeXml(time)}"${replyAttr}>${replyPrefix}${escapeXml(text)}${linksSuffix}${attachmentsSuffix}${appContextSuffix}</message>`;
+  return `<message${idAttr}${fromAttr}${askedInAttr} sender="${escapeXml(sender)}" time="${escapeXml(time)}"${replyAttr}>${replyPrefix}${escapeXml(text)}${linksSuffix}${attachmentsSuffix}${appContextSuffix}</message>`;
 }
 
 /**

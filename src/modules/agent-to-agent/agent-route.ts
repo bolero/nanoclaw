@@ -23,6 +23,7 @@ import { fenceForCard, quoteForCard } from '../../card-text.js';
 import { MAX_CARD_QUESTION_LENGTH } from '../../channels/ask-question.js';
 import { inboxFolderName, isSafeAttachmentName } from '../../attachment-safety.js';
 import { getAgentGroup } from '../../db/agent-groups.js';
+import { getMessagingGroup } from '../../db/messaging-groups.js';
 import { getSession } from '../../db/sessions.js';
 import { requestWake } from '../../request-wake.js';
 import { GuardDenyError, guard } from '../../guard/index.js';
@@ -312,7 +313,10 @@ async function performAgentRoute(
     // agent can actually see and re-send them. Without this, agent-to-agent
     // file attachments look like they arrive but the target has no way to
     // read the bytes — they live in a session dir it doesn't mount.
-    const forwardedContent = forwardFileAttachments(msg, a2aMsgId, session, targetAgentGroupId, targetSession.id);
+    const forwardedContent = await stampAskedIn(
+      forwardFileAttachments(msg, a2aMsgId, session, targetAgentGroupId, targetSession.id),
+      session,
+    );
 
     await writeSessionMessage(targetAgentGroupId, targetSession.id, {
       id: a2aMsgId,
@@ -348,6 +352,33 @@ async function performAgentRoute(
   }
   // Throwing leaves the source message undelivered, so delivery retries it.
   throw new Error(`agent-to-agent message ${msg.id}: target session deleted on every routing attempt`);
+}
+
+/**
+ * Content field the host sets on every agent-to-agent message: the chat (messaging group
+ * platform id) of the session that sent it, or null for a session with no chat (scheduled
+ * tasks, agent-shared sessions). The sender cannot set it: any value it wrote is replaced.
+ * The receiving agent sees it as `asked_in` and can rely on it, e.g. to answer a personal
+ * lookup only when it was asked from its owner's own chat.
+ */
+export const ASKED_IN_FIELD = 'askedIn';
+
+/** Exported for tests. */
+export async function stampAskedIn(content: string, session: Session): Promise<string> {
+  const mg = session.messaging_group_id ? await getMessagingGroup(session.messaging_group_id) : undefined;
+  const askedIn = mg?.platform_id ?? null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    obj =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>) }
+        : { text: content };
+  } catch {
+    obj = { text: content };
+  }
+  obj[ASKED_IN_FIELD] = askedIn;
+  return JSON.stringify(obj);
 }
 
 /**

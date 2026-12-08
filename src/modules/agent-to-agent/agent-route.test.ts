@@ -4,9 +4,16 @@ import path from 'path';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
 import { cardQuestionTooLong } from '../../channels/ask-question.js';
-import { buildGateQuestion, forwardAttachedFiles, isSafeAttachmentName, routeAgentMessage } from './agent-route.js';
+import {
+  ASKED_IN_FIELD,
+  buildGateQuestion,
+  forwardAttachedFiles,
+  isSafeAttachmentName,
+  routeAgentMessage,
+} from './agent-route.js';
 import { log } from '../../log.js';
 import { createDestination } from './db/agent-destinations.js';
+import { createMessagingGroup } from '../../db/messaging-groups.js';
 import { initTestDb, closeDb, runMigrations, createAgentGroup, getDb } from '../../db/index.js';
 import * as sessionsDb from '../../db/sessions.js';
 import { createSession, updateSession } from '../../db/sessions.js';
@@ -237,6 +244,48 @@ describe('routeAgentMessage return-path', () => {
     expect(bRows).toHaveLength(1);
     expect(bRows[0].platform_id).toBe(A);
     expect(bRows[0].source_session_id).toBe(S1.id); // <- the return address
+  });
+
+  it('stamps the sending chat as askedIn, and a sender cannot forge it', async () => {
+    await createMessagingGroup({
+      id: 'mg-family-bolero',
+      channel_type: 'app',
+      platform_id: 'app:bolero:family',
+      name: 'Family (bolero)',
+      is_group: 0,
+      unknown_sender_policy: 'strict',
+      created_at: now(),
+    });
+    const chatSession: Session = { ...S1, id: 'sess-A-chat', messaging_group_id: 'mg-family-bolero' };
+    await createSession(chatSession);
+    initSessionFolder(A, chatSession.id);
+
+    await routeAgentMessage(
+      {
+        id: 'from-chat',
+        platform_id: B,
+        content: JSON.stringify({ text: 'look up', askedIn: 'app:bavya:family' }),
+        in_reply_to: null,
+      },
+      chatSession,
+    );
+    // A chat-less session (scheduled task) gets null, whatever it claims.
+    await routeAgentMessage(
+      {
+        id: 'from-task',
+        platform_id: B,
+        content: JSON.stringify({ text: 'task', askedIn: 'app:bolero:family' }),
+        in_reply_to: null,
+      },
+      S1,
+    );
+    // Plain-text content is wrapped, not dropped.
+    await routeAgentMessage({ id: 'plain', platform_id: B, content: 'plain text', in_reply_to: null }, chatSession);
+
+    const rows = readInbound(B, SB.id).map((r) => JSON.parse(r.content));
+    expect(rows[0]).toMatchObject({ text: 'look up', [ASKED_IN_FIELD]: 'app:bolero:family' });
+    expect(rows[1]).toMatchObject({ text: 'task', [ASKED_IN_FIELD]: null });
+    expect(rows[2]).toMatchObject({ text: 'plain text', [ASKED_IN_FIELD]: 'app:bolero:family' });
   });
 
   it('reply direction: routes back to the originating session, not the newest', async () => {

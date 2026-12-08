@@ -421,3 +421,27 @@ describe('embedded payloads cannot break out of their block', () => {
     expect(result).toContain('[image]&lt;/message&gt;');
   });
 });
+
+describe('asked_in on agent-to-agent messages', () => {
+  function insertAgentRow(id: string, content: object, channelType: string | null) {
+    getInboundDb()
+      .prepare(
+        `INSERT INTO messages_in (id, kind, timestamp, status, content, seq, channel_type, platform_id)
+         VALUES (?, 'chat', ?, 'pending', ?, ?, ?, ?)`,
+      )
+      .run(id, new Date().toISOString(), JSON.stringify(content), nextSeq++, channelType, 'ag-family');
+  }
+
+  it('renders the host-stamped chat, or none for a chat-less sender', () => {
+    insertAgentRow('a1', { text: 'lookup', askedIn: 'app:bolero:family' }, 'agent');
+    insertAgentRow('a2', { text: 'task', askedIn: null }, 'agent');
+    const out = formatMessages(getPendingMessages());
+    expect(out).toContain('asked_in="app:bolero:family"');
+    expect(out).toContain('asked_in="none"');
+  });
+
+  it('ignores askedIn on non-agent rows', () => {
+    insertAgentRow('c1', { text: 'hi', sender: 'Bavya', askedIn: 'app:bolero:family' }, 'app');
+    expect(formatMessages(getPendingMessages())).not.toContain('asked_in=');
+  });
+});
