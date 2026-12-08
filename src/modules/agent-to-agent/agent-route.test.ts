@@ -5,10 +5,12 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
 import { cardQuestionTooLong } from '../../channels/ask-question.js';
 import {
+  ASKED_BY_FIELD,
   ASKED_IN_FIELD,
   buildGateQuestion,
   forwardAttachedFiles,
   isSafeAttachmentName,
+  resolveAskedBy,
   routeAgentMessage,
 } from './agent-route.js';
 import { log } from '../../log.js';
@@ -17,7 +19,7 @@ import { createMessagingGroup } from '../../db/messaging-groups.js';
 import { initTestDb, closeDb, runMigrations, createAgentGroup, getDb } from '../../db/index.js';
 import * as sessionsDb from '../../db/sessions.js';
 import { createSession, updateSession } from '../../db/sessions.js';
-import { inboundDbPath } from '../../mailbox/sqlite/paths.js';
+import { inboundDbPath, outboundDbPath } from '../../mailbox/sqlite/paths.js';
 import { initSessionFolder, sessionDir, writeSessionMessage } from '../../session-manager.js';
 import type { Session } from '../../types.js';
 
@@ -286,6 +288,66 @@ describe('routeAgentMessage return-path', () => {
     expect(rows[0]).toMatchObject({ text: 'look up', [ASKED_IN_FIELD]: 'app:bolero:family' });
     expect(rows[1]).toMatchObject({ text: 'task', [ASKED_IN_FIELD]: null });
     expect(rows[2]).toMatchObject({ text: 'plain text', [ASKED_IN_FIELD]: 'app:bolero:family' });
+  });
+
+  describe('askedBy: who the sending agent was answering', () => {
+    async function chatIn(id: string, senderId: string, ts: string) {
+      await writeSessionMessage(A, S1.id, {
+        id,
+        kind: 'chat',
+        timestamp: ts,
+        platformId: 'app:family',
+        channelType: 'app',
+        content: JSON.stringify({ text: 'q', senderId }),
+      });
+    }
+    function outbound(id: string, ts: string, acks: Array<[string, string, string]>) {
+      const db = new Database(outboundDbPath(A, S1.id));
+      db.prepare(
+        `INSERT INTO messages_out (id, seq, timestamp, kind, platform_id, channel_type, content) VALUES (?, 1, ?, 'chat', ?, 'agent', '{}')`,
+      ).run(id, ts, B);
+      const ack = db.prepare(
+        'INSERT OR REPLACE INTO processing_ack (message_id, status, status_changed) VALUES (?, ?, ?)',
+      );
+      for (const [m, st, at] of acks) ack.run(m, st, at);
+      db.close();
+    }
+
+    it('names the one person whose message was being handled', async () => {
+      await chatIn('old-bavya', 'app:bavya', '2026-12-08T10:00:00.000Z');
+      await chatIn('now-bolero', 'app:bolero', '2026-12-08T10:05:00.000Z');
+      outbound('out-1', '2026-12-08 10:05:10', [
+        ['old-bavya', 'completed', '2026-12-08 10:01:00'], // finished before the write: not in play
+        ['now-bolero', 'processing', '2026-12-08 10:05:01'],
+      ]);
+      expect(await resolveAskedBy(S1, 'out-1')).toBe('app:bolero');
+    });
+
+    it('counts a message that finished after the write, and is null when two people were in play', async () => {
+      await chatIn('m-bolero', 'app:bolero', '2026-12-08T11:00:00.000Z');
+      await chatIn('m-bavya', 'app:bavya', '2026-12-08T11:00:01.000Z');
+      outbound('out-2', '2026-12-08 11:00:05', [
+        ['m-bolero', 'completed', '2026-12-08 11:00:09'],
+        ['m-bavya', 'completed', '2026-12-08 11:00:09'],
+      ]);
+      expect(await resolveAskedBy(S1, 'out-2')).toBeNull();
+    });
+
+    it('is null for a scheduled run, and routed messages carry it', async () => {
+      outbound('out-3', '2026-12-08 12:00:00', []);
+      expect(await resolveAskedBy(S1, 'out-3')).toBeNull();
+      await routeAgentMessage(
+        {
+          id: 'out-3',
+          platform_id: B,
+          content: JSON.stringify({ text: 'x', askedBy: 'app:bolero' }),
+          in_reply_to: null,
+        },
+        S1,
+      );
+      const row = JSON.parse(readInbound(B, SB.id).at(-1)!.content);
+      expect(row[ASKED_BY_FIELD]).toBeNull();
+    });
   });
 
   it('reply direction: routes back to the originating session, not the newest', async () => {

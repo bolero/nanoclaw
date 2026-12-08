@@ -316,6 +316,7 @@ async function performAgentRoute(
     const forwardedContent = await stampAskedIn(
       forwardFileAttachments(msg, a2aMsgId, session, targetAgentGroupId, targetSession.id),
       session,
+      await resolveAskedBy(session, msg.id),
     );
 
     await writeSessionMessage(targetAgentGroupId, targetSession.id, {
@@ -363,8 +364,32 @@ async function performAgentRoute(
  */
 export const ASKED_IN_FIELD = 'askedIn';
 
+/**
+ * Content field the host sets next to `askedIn`: the user whose chat message the sending
+ * agent was handling when it wrote this message (e.g. `app:bolero`). Worked out from the
+ * source session's inbound rows that were being processed when the outbound row was
+ * written (still processing, or finished after it). Null when there is no such message
+ * (scheduled run) or when they came from more than one person: an ambiguous asker must
+ * never unlock anyone's personal data. In a shared chat this is what says who asked.
+ */
+export const ASKED_BY_FIELD = 'askedBy';
+
 /** Exported for tests. */
-export async function stampAskedIn(content: string, session: Session): Promise<string> {
+export async function resolveAskedBy(session: Session, outboundId: string): Promise<string | null> {
+  const senders = await withExistingMailboxSession(session.agent_group_id, session.id, (mb) => {
+    const writtenAt = mb.getOutboundTimestamp(outboundId);
+    if (!writtenAt) return [];
+    const ids = new Set(mb.getProcessingClaims().map((c) => c.messageId));
+    for (const ack of mb.getTerminalProcessingAcks()) {
+      if (ack.statusChanged >= writtenAt) ids.add(ack.messageId);
+    }
+    return mb.getChatSenderIds([...ids]);
+  });
+  return senders && senders.length === 1 ? senders[0] : null;
+}
+
+/** Exported for tests. */
+export async function stampAskedIn(content: string, session: Session, askedBy: string | null = null): Promise<string> {
   const mg = session.messaging_group_id ? await getMessagingGroup(session.messaging_group_id) : undefined;
   const askedIn = mg?.platform_id ?? null;
   let obj: Record<string, unknown>;
@@ -378,6 +403,7 @@ export async function stampAskedIn(content: string, session: Session): Promise<s
     obj = { text: content };
   }
   obj[ASKED_IN_FIELD] = askedIn;
+  obj[ASKED_BY_FIELD] = askedBy;
   return JSON.stringify(obj);
 }
 

@@ -28,7 +28,7 @@ import http from 'http';
 import path from 'path';
 
 import { log } from '../../log.js';
-import { conversationOwner } from './ids.js';
+import { SharedConversations } from './shared.js';
 import {
   FEEDBACK_VALUES,
   type ActionItem,
@@ -80,6 +80,8 @@ export interface AppApiDeps {
   ): Promise<AppMessage>;
   /** Dashboard boards this user may see (null = no dashboard configured). */
   dashboard(userHandle: string): unknown;
+  /** Chats several users share (e.g. the Family chat); none when omitted. */
+  shared?: SharedConversations;
 }
 
 export const MAX_BODY_BYTES = 30 * 1024 * 1024;
@@ -101,7 +103,10 @@ export class EventHub {
   private readonly clients = new Map<string, Set<http.ServerResponse>>();
   private readonly liveDevices = new Map<string, number>();
 
-  constructor(private readonly present: (m: AppMessage) => AppMessage = (m) => m) {}
+  constructor(
+    private readonly present: (m: AppMessage) => AppMessage = (m) => m,
+    private readonly shared: SharedConversations = new SharedConversations(),
+  ) {}
 
   add(userHandle: string, res: http.ServerResponse, deviceId?: string): void {
     let set = this.clients.get(userHandle);
@@ -130,11 +135,16 @@ export class EventHub {
   }
 
   publishMessage(message: AppMessage): void {
-    this.send(message.userHandle, 'message', this.present(message), message.rev);
+    const data = this.present(message);
+    for (const handle of this.shared.audience(message.conversationId, message.userHandle)) {
+      this.send(handle, 'message', data, message.rev);
+    }
   }
 
   publishTyping(userHandle: string, conversationId: string, status: string | null): void {
-    this.send(userHandle, 'typing', { conversationId, status });
+    for (const handle of this.shared.audience(conversationId, userHandle)) {
+      this.send(handle, 'typing', { conversationId, status });
+    }
   }
 
   hasClients(userHandle: string): boolean {
@@ -200,6 +210,10 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     const device = authenticate(req);
     deps.store.touchDevice(device.id);
     const handle = device.userHandle;
+    const shared = deps.shared ?? new SharedConversations();
+    const sharedIds = shared.idsFor(handle);
+    /** A message in one of this user's conversations (their own, or a shared one they belong to). */
+    const canSeeMessage = (m: AppMessage) => m.userHandle === handle || shared.canSee(handle, m.conversationId);
 
     if (method === 'GET' && route[0] === 'me' && route.length === 1) {
       return json(res, 200, { user: await userPayload(handle), device: publicDevice(device) });
@@ -211,7 +225,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
 
     if (route[0] === 'conversations' && route.length === 3 && route[2] === 'messages') {
       const conversationId = decodeURIComponent(route[1]!);
-      if (conversationOwner(conversationId) !== handle || !(await deps.conversationExists(conversationId))) {
+      if (!shared.canSee(handle, conversationId) || !(await deps.conversationExists(conversationId))) {
         throw new HttpError(404, 'no such conversation');
       }
       if (method === 'GET') {
@@ -232,15 +246,15 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
 
     if (method === 'GET' && route[0] === 'feed' && route.length === 1) {
       return json(res, 200, {
-        needsYou: deps.store.openCards(handle),
-        messages: deps.store.feedPage(handle, url.searchParams.get('before'), limitParam(url)),
+        needsYou: deps.store.openCards(handle, sharedIds),
+        messages: deps.store.feedPage(handle, url.searchParams.get('before'), limitParam(url), sharedIds),
       });
     }
 
     if (method === 'GET' && route[0] === 'sync' && route.length === 1) {
       const after = Number(url.searchParams.get('after') ?? '0') || 0;
       const limit = limitParam(url, 500);
-      const messages = deps.store.syncForUser(handle, after, limit);
+      const messages = deps.store.syncForUser(handle, after, limit, sharedIds);
       const rev = messages.length ? messages[messages.length - 1]!.rev : after;
       return json(res, 200, {
         messages: messages.map((m) => deps.store.present(m)),
@@ -254,7 +268,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       const messageId = typeof body.messageId === 'string' ? body.messageId : '';
       const value = typeof body.value === 'string' ? body.value : '';
       const message = deps.store.getMessage(messageId);
-      if (!message || message.userHandle !== handle || message.kind !== 'card' || !message.card) {
+      if (!message || !canSeeMessage(message) || message.kind !== 'card' || !message.card) {
         throw new HttpError(404, 'no such card');
       }
       if (message.card.resolution) throw new HttpError(409, 'already answered');
@@ -265,7 +279,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     if (method === 'POST' && route[0] === 'items' && route.length === 1) {
       const body = await readJson(req);
       const message = deps.store.getMessage(typeof body.messageId === 'string' ? body.messageId : '');
-      if (!message || message.userHandle !== handle || !message.items) throw new HttpError(404, 'no such message');
+      if (!message || !canSeeMessage(message) || !message.items) throw new HttpError(404, 'no such message');
       const item = message.items.find((i) => i.id === body.itemId);
       if (!item) throw new HttpError(404, 'no such item');
       const action = body.action as ItemAction;
@@ -284,7 +298,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       const updated: AppMessage[] = [];
       for (const id of ids) {
         const message = deps.store.getMessage(id);
-        if (!message || message.userHandle !== handle) continue;
+        if (!message || !canSeeMessage(message)) continue;
         const m = deps.store.setArchived(message.id, body.archived !== false)!;
         hub.publishMessage(m);
         updated.push(m);
@@ -296,7 +310,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     if (method === 'POST' && route[0] === 'feedback' && route.length === 1) {
       const body = await readJson(req);
       const message = deps.store.getMessage(typeof body.messageId === 'string' ? body.messageId : '');
-      if (!message || message.userHandle !== handle || message.direction !== 'out') {
+      if (!message || !canSeeMessage(message) || message.direction !== 'out') {
         throw new HttpError(404, 'no such message');
       }
       const value = body.value === null || body.value === 'clear' ? null : body.value;
@@ -315,12 +329,15 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     }
 
     if (method === 'GET' && route[0] === 'events' && route.length === 1) {
-      return openEventStream(req, res, url, handle, device.id);
+      return openEventStream(req, res, url, handle, device.id, sharedIds);
     }
 
     if (method === 'GET' && route[0] === 'files' && route.length === 2) {
       const file = deps.store.getFile(route[1]!);
-      if (!file || file.userHandle !== handle) throw new HttpError(404, 'no such file');
+      const fileMessage = file ? deps.store.getMessage(file.messageId) : null;
+      if (!file || (file.userHandle !== handle && !(fileMessage && canSeeMessage(fileMessage)))) {
+        throw new HttpError(404, 'no such file');
+      }
       res.writeHead(200, {
         'Content-Type': file.mimeType,
         'Content-Length': String(file.size),
@@ -371,6 +388,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     url: URL,
     handle: string,
     deviceId: string,
+    sharedIds: readonly string[] = [],
   ): void {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -382,7 +400,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     // Replay anything the client missed, then go live.
     const lastId = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? 'NaN');
     if (Number.isFinite(lastId)) {
-      for (const row of deps.store.syncForUser(handle, lastId, 500)) {
+      for (const row of deps.store.syncForUser(handle, lastId, 500, sharedIds)) {
         const message = deps.store.present(row);
         res.write(`id: ${message.rev}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
       }

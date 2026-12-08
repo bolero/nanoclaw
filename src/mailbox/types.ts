@@ -109,6 +109,11 @@ export interface InboundMailbox {
   markDelivered(messageOutId: string, platformMessageId: string | null): void;
   markDeliveryFailed(messageOutId: string): void;
   getInboundSourceSessionId(messageId: string): string | null;
+  /**
+   * Distinct `senderId`s of the given inbound chat rows (channel messages only, never
+   * agent-to-agent mail or session echoes). Host-written content, so it is trustworthy.
+   */
+  getChatSenderIds(messageIds: readonly string[]): string[];
   getMostRecentPeerSourceSessionId(peerAgentGroupId: string): string | null;
   /** True once another agent has messaged this session, answered or not. */
   hasMessagesFromOtherAgents(selfAgentGroupId: string): boolean;
@@ -154,6 +159,8 @@ export interface OutboundMailbox {
   writeDirect(message: DirectOutboundMessage): Promise<void>;
   getOutboundHistory(limit: number): MailboxHistoryMessage[];
   getTopLevelOutbound(limit: number): MailboxTimelineMessage[];
+  /** When the container wrote this outbound row, or null when it is not there. */
+  getOutboundTimestamp(messageId: string): string | null;
   /** True once this session has messaged another agent, which routes its replies back here. */
   hasMessagesToOtherAgents(selfAgentGroupId: string): boolean;
 }

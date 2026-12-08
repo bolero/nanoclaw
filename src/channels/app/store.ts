@@ -394,13 +394,14 @@ export class AppStore {
     return row.at;
   }
 
-  countOpenCards(userHandle: string): number {
+  countOpenCards(userHandle: string, sharedIds: readonly string[] = []): number {
+    const mine = mineClause(sharedIds);
     const row = this.db
       .prepare(
-        `SELECT COUNT(*) AS n FROM messages WHERE user_handle = ? AND kind = 'card'
+        `SELECT COUNT(*) AS n FROM messages WHERE ${mine} AND kind = 'card'
            AND json_extract(card_json, '$.resolution') IS NULL`,
       )
-      .get(userHandle) as { n: number };
+      .get(userHandle, ...sharedIds) as { n: number };
     return row.n;
   }
 
@@ -614,10 +615,10 @@ export class AppStore {
   }
 
   /** Everything for a user changed after `afterRev`, oldest first. */
-  syncForUser(userHandle: string, afterRev: number, limit: number): AppMessage[] {
+  syncForUser(userHandle: string, afterRev: number, limit: number, sharedIds: readonly string[] = []): AppMessage[] {
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE user_handle = ? AND rev > ? ORDER BY rev ASC LIMIT ?')
-      .all(userHandle, afterRev, limit) as MessageRow[];
+      .prepare(`SELECT * FROM messages WHERE ${mineClause(sharedIds)} AND rev > ? ORDER BY rev ASC LIMIT ?`)
+      .all(userHandle, ...sharedIds, afterRev, limit) as MessageRow[];
     return rows.map(toMessage);
   }
 
@@ -638,34 +639,35 @@ export class AppStore {
   }
 
   /** Merged feed of agent messages across a user's conversations, newest first. */
-  feedPage(userHandle: string, before: string | null, limit: number): AppMessage[] {
+  feedPage(userHandle: string, before: string | null, limit: number, sharedIds: readonly string[] = []): AppMessage[] {
+    const mine = mineClause(sharedIds);
     const rows = (
       before
         ? this.db
             .prepare(
-              `SELECT * FROM messages WHERE user_handle = ? AND direction = 'out' AND created_at < ?
+              `SELECT * FROM messages WHERE ${mine} AND direction = 'out' AND created_at < ?
                  ORDER BY created_at DESC, rev DESC LIMIT ?`,
             )
-            .all(userHandle, before, limit)
+            .all(userHandle, ...sharedIds, before, limit)
         : this.db
             .prepare(
-              `SELECT * FROM messages WHERE user_handle = ? AND direction = 'out'
+              `SELECT * FROM messages WHERE ${mine} AND direction = 'out'
                  ORDER BY created_at DESC, rev DESC LIMIT ?`,
             )
-            .all(userHandle, limit)
+            .all(userHandle, ...sharedIds, limit)
     ) as MessageRow[];
     return rows.map(toMessage);
   }
 
   /** Unanswered cards for a user: the feed's pinned "needs you" items. */
-  openCards(userHandle: string): AppMessage[] {
+  openCards(userHandle: string, sharedIds: readonly string[] = []): AppMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM messages WHERE user_handle = ? AND kind = 'card'
+        `SELECT * FROM messages WHERE ${mineClause(sharedIds)} AND kind = 'card'
            AND json_extract(card_json, '$.resolution') IS NULL
          ORDER BY created_at DESC`,
       )
-      .all(userHandle) as MessageRow[];
+      .all(userHandle, ...sharedIds) as MessageRow[];
     return rows.map(toMessage);
   }
 
@@ -697,11 +699,13 @@ export class AppStore {
     return ref;
   }
 
-  getFile(id: string): (FileRef & { userHandle: string; path: string }) | null {
+  getFile(id: string): (FileRef & { userHandle: string; messageId: string; path: string }) | null {
     const row = this.db.prepare('SELECT * FROM files WHERE id = ?').get(id) as
-      { id: string; user_handle: string; filename: string; mime_type: string; size: number } | undefined;
+      | { id: string; message_id: string; user_handle: string; filename: string; mime_type: string; size: number }
+      | undefined;
     if (!row) return null;
     return {
+      messageId: row.message_id,
       id: row.id,
       filename: row.filename,
       mimeType: row.mime_type,
@@ -773,4 +777,11 @@ function toMessage(row: MessageRow): AppMessage {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** `user_handle = ?` plus the shared conversations the user belongs to (bound after the handle). */
+function mineClause(sharedIds: readonly string[]): string {
+  return sharedIds.length
+    ? `(user_handle = ? OR conversation_id IN (${sharedIds.map(() => '?').join(', ')}))`
+    : 'user_handle = ?';
 }

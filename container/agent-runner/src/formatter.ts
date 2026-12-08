@@ -279,8 +279,14 @@ function formatSingleChat(msg: MessageInRow): string {
     msg.channel_type === 'agent' && content.askedIn !== undefined
       ? ` asked_in="${escapeXml(typeof content.askedIn === 'string' ? content.askedIn : 'none')}"`
       : '';
+  // Host-stamped user whose message the sending agent was answering (ASKED_BY_FIELD); "none"
+  // for scheduled runs or when more than one person's messages were in play.
+  const askedByAttr =
+    msg.channel_type === 'agent' && content.askedBy !== undefined
+      ? ` asked_by="${escapeXml(typeof content.askedBy === 'string' ? content.askedBy : 'none')}"`
+      : '';
 
-  return `<message${idAttr}${fromAttr}${askedInAttr} sender="${escapeXml(sender)}" time="${escapeXml(time)}"${replyAttr}>${replyPrefix}${escapeXml(text)}${linksSuffix}${attachmentsSuffix}${appContextSuffix}</message>`;
+  return `<message${idAttr}${fromAttr}${askedInAttr}${askedByAttr} sender="${escapeXml(sender)}" time="${escapeXml(time)}"${replyAttr}>${replyPrefix}${escapeXml(text)}${linksSuffix}${attachmentsSuffix}${appContextSuffix}</message>`;
 }
 
 /**

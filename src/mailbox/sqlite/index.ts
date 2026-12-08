@@ -216,6 +216,23 @@ export function wrapSqliteInbound(db: Database.Database, nextSequence = () => ne
     markDelivered: (messageOutId, platformMessageId) => markDelivered(db, messageOutId, platformMessageId),
     markDeliveryFailed: (messageOutId) => markDeliveryFailed(db, messageOutId),
     getInboundSourceSessionId: (messageId) => getInboundSourceSessionId(db, messageId),
+    getChatSenderIds: (messageIds) => {
+      const senders = new Set<string>();
+      const stmt = db.prepare(
+        "SELECT content FROM messages_in WHERE id = ? AND kind = 'chat' AND (channel_type IS NULL OR channel_type NOT IN ('agent', 'session-echo'))",
+      );
+      for (const id of messageIds) {
+        const row = stmt.get(id) as { content: string } | undefined;
+        if (!row) continue;
+        try {
+          const senderId = (JSON.parse(row.content) as { senderId?: unknown }).senderId;
+          if (typeof senderId === 'string' && senderId) senders.add(senderId);
+        } catch {
+          /* not JSON: no sender */
+        }
+      }
+      return [...senders];
+    },
     getMostRecentPeerSourceSessionId: (peerAgentGroupId) => getMostRecentPeerSourceSessionId(db, peerAgentGroupId),
     hasMessagesFromOtherAgents: (selfAgentGroupId) =>
       db
@@ -451,6 +468,11 @@ export function wrapSqliteOutbound(
         timestamp: sqliteTimestamp(row.timestamp),
         platformMessageId: platformMessageId(id),
       })),
+    getOutboundTimestamp: (messageId) => {
+      const row = readable().prepare('SELECT timestamp FROM messages_out WHERE id = ?').get(messageId) as
+        { timestamp: string } | undefined;
+      return row ? sqliteTimestamp(row.timestamp) : null;
+    },
     hasMessagesToOtherAgents: (selfAgentGroupId) =>
       readable()
         .prepare("SELECT 1 FROM messages_out WHERE channel_type = 'agent' AND platform_id != ? LIMIT 1")

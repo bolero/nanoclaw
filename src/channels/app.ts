@@ -49,6 +49,7 @@ import {
   type HestiaConfig,
 } from './app/hestia.js';
 import { conversationOwner, parseConversationId } from './app/ids.js';
+import { SharedConversations } from './app/shared.js';
 import { getAppStore } from './app/instance.js';
 import {
   ApnsClient,
@@ -110,6 +111,8 @@ export interface AppChannelConfig {
   dashboardFile?: string | null;
   /** Conversation answered by the host with a local model only (nanoclaw:local). */
   hestia?: HestiaConfig | null;
+  /** Chats several app users share (APP_SHARED_CONVERSATIONS), e.g. the Family chat. */
+  shared?: SharedConversations;
 }
 
 /** What delivery needs from APNs; ApnsClient in production, a stub in tests. */
@@ -159,6 +162,7 @@ export function readAppChannelConfig(): AppChannelConfig | null {
     push,
     dashboardFile: get('APP_DASHBOARD_FILE')?.replace(/^~(?=\/)/, os.homedir()) ?? null,
     hestia: readHestiaConfig(get),
+    shared: SharedConversations.parse(get('APP_SHARED_CONVERSATIONS')),
   };
 }
 
@@ -192,7 +196,8 @@ export function createAppAdapter(
   store: AppStore = getAppStore(),
   pushSender?: PushSender | null,
 ): ChannelAdapter {
-  const hub = new EventHub((m) => store.present(m));
+  const shared = config.shared ?? new SharedConversations();
+  const hub = new EventHub((m) => store.present(m), shared);
   const privateTimers = new Set<NodeJS.Timeout>();
   let setupConfig: ChannelSetup | null = null;
   let server: ReturnType<typeof createAppHttpServer> | null = null;
@@ -211,10 +216,21 @@ export function createAppAdapter(
     return out;
   }
 
-  async function notify(message: AppMessage): Promise<void> {
+  /**
+   * Push a message to everyone who sees its conversation (the owner, or every member of a
+   * shared chat), except `exclude` (the member who wrote it).
+   */
+  async function notify(message: AppMessage, exclude: string | null = null): Promise<void> {
+    for (const recipient of shared.audience(message.conversationId, message.userHandle)) {
+      if (recipient === exclude) continue;
+      await notifyOne(message, recipient);
+    }
+  }
+
+  async function notifyOne(message: AppMessage, recipient: string): Promise<void> {
     if (!push || !config.push) return;
     // A device with the app open already shows the message; the others still get it.
-    const targets = store.pushTargets(message.userHandle).filter((d) => !hub.isDeviceLive(d.id));
+    const targets = store.pushTargets(recipient).filter((d) => !hub.isDeviceLive(d.id));
     if (targets.length === 0) return;
     const agent = (await conversationAgents(message.conversationId))[0] ?? null;
     const decision = decidePush({
@@ -229,7 +245,11 @@ export function createAppAdapter(
       log.debug('App push skipped', { reason: decision.reason });
       return;
     }
-    const title = agent?.name ?? 'Bono';
+    // In a shared chat a member's own message is titled with their name ("Bavya in Family").
+    const title =
+      message.direction === 'in' && shared.isShared(message.conversationId)
+        ? `${message.senderName ?? message.userHandle} in ${shared.title(message.conversationId)}`
+        : (agent?.name ?? 'Bono');
     const body =
       config.hestia && agent?.folder === config.hestia.folder
         ? 'New message' // never preview a private answer on the lock screen or through Apple
@@ -239,7 +259,7 @@ export function createAppAdapter(
     const payload = {
       aps: {
         alert: { title, body },
-        badge: store.countOpenCards(message.userHandle),
+        badge: store.countOpenCards(recipient, shared.idsFor(recipient)),
         sound: decision.level === 'passive' ? undefined : 'default',
         'thread-id': message.conversationId,
         'interruption-level': decision.level,
@@ -301,7 +321,10 @@ export function createAppAdapter(
       if (!usersByFolder.has(p.folder)) usersByFolder.set(p.folder, new Set());
       usersByFolder.get(p.folder)!.add(p.handle);
     }
-    const mgs = all.filter((mg) => conversationOwner(mg.platform_id) === handle);
+    const mine = new Set(shared.idsFor(handle));
+    const mgs = all.filter((mg) =>
+      shared.isShared(mg.platform_id) ? mine.has(mg.platform_id) : conversationOwner(mg.platform_id) === handle,
+    );
     const out: ConversationSummary[] = [];
     for (const mg of mgs) {
       const wirings = (await getMessagingGroupAgents(mg.id)).sort((a, b) => b.priority - a.priority);
@@ -321,6 +344,17 @@ export function createAppAdapter(
         });
       }
       const parsed = parseConversationId(mg.platform_id);
+      if (shared.isShared(mg.platform_id)) {
+        out.push({
+          id: mg.platform_id,
+          kind: 'agent',
+          title: shared.title(mg.platform_id),
+          agents,
+          lastMessage: store.lastMessage(mg.platform_id),
+          shared: true,
+        });
+        continue;
+      }
       const kind = parsed?.folder ? 'agent' : 'home';
       out.push({
         id: mg.platform_id,
@@ -374,6 +408,7 @@ export function createAppAdapter(
 
   const deps: AppApiDeps = {
     store,
+    shared,
     dashboard: dashboardFor,
     listConversations,
     conversationExists,
@@ -405,6 +440,9 @@ export function createAppAdapter(
         failure: false,
       });
       hub.publishMessage(message);
+      // The other members of a shared chat hear about it like any new message.
+      if (shared.isShared(conversationId))
+        void notify(message, device.userHandle).catch((err) => log.warn('App push threw', { err }));
 
       if (config.hestia && parseConversationId(conversationId)?.folder === config.hestia.folder) {
         // Answered here: the message goes to no router, container or agent session.

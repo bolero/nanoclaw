@@ -142,6 +142,84 @@ register({
 });
 
 register({
+  name: 'app-share',
+  description:
+    'Create and wire a shared app chat several people see (e.g. the Family chat), answered by --agent. Every member is added to the agent group. The app channel shows it only to the users listed in APP_SHARED_CONVERSATIONS (e.g. "app:family=alex,bob"), so set that too and restart. Usage: ncl app share --name <name> --agent <folder> --users <handle,handle>',
+  access: 'open',
+  hostOnly: true,
+  resource: 'app',
+  parseArgs: (raw) => {
+    const name = parseHandle(str(raw, 'name')!);
+    if (!name) throw new Error('--name must be lowercase letters, digits and dashes');
+    const folder = str(raw, 'agent')!;
+    if (!FOLDER_RE.test(folder)) throw new Error('--agent must be an agent group folder');
+    const handles = [
+      ...new Set(
+        str(raw, 'users')!
+          .split(',')
+          .map((h) => parseHandle(h.trim())),
+      ),
+    ];
+    if (handles.some((h) => !h) || handles.length < 2)
+      throw new Error('--users needs at least two handles, comma-separated');
+    if (handles.includes(name)) throw new Error('--name must not be one of the users');
+    return { name, folder, handles: handles as string[] };
+  },
+  handler: async ({ name, folder, handles }: { name: string; folder: string; handles: string[] }) => {
+    const ag = await getAgentGroupByFolder(folder);
+    if (!ag) throw new Error(`agent group not found: ${folder}`);
+    const now = new Date().toISOString();
+    const platformId = `app:${name}`;
+    let mg = await getMessagingGroupByPlatform(CHANNEL, platformId);
+    if (!mg) {
+      mg = {
+        id: `mg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        channel_type: CHANNEL,
+        platform_id: platformId,
+        instance: CHANNEL,
+        // Becomes the agent's destination name (app-<name>-shared).
+        name: `app ${name} shared`,
+        is_group: 1,
+        unknown_sender_policy: 'strict',
+        created_at: now,
+      };
+      await createMessagingGroup(mg);
+    }
+    let wired = false;
+    if (!(await getMessagingGroupAgentByPair(mg.id, ag.id))) {
+      const defaults = resolveWiringDefaults(CHANNEL, false, ag.name, CHANNEL);
+      await createMessagingGroupAgent({
+        id: randomUUID(),
+        messaging_group_id: mg.id,
+        agent_group_id: ag.id,
+        engage_mode: defaults.engage_mode,
+        engage_pattern: defaults.engage_pattern,
+        sender_scope: 'known',
+        ignored_message_policy: 'drop',
+        session_mode: defaults.session_mode,
+        priority: 0,
+        created_at: now,
+      });
+      await projectDestinationsToSessions(ag.id);
+      wired = true;
+    }
+    for (const handle of handles) {
+      const userId = `app:${handle}`;
+      await upsertUser({ id: userId, kind: CHANNEL, display_name: null, created_at: now });
+      await addMember({ user_id: userId, agent_group_id: ag.id, added_by: null, added_at: now });
+    }
+    return {
+      conversation: platformId,
+      messagingGroupId: mg.id,
+      agent: folder,
+      users: handles,
+      wired,
+      env: `APP_SHARED_CONVERSATIONS=${platformId}=${handles.join(',')}`,
+    };
+  },
+});
+
+register({
   name: 'app-devices',
   description: 'List paired app devices. Usage: ncl app devices [--user <handle>]',
   access: 'open',
