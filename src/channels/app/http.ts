@@ -28,6 +28,7 @@ import http from 'http';
 import path from 'path';
 
 import { log } from '../../log.js';
+import { HestiaUnavailable } from './hestia.js';
 import { SharedConversations } from './shared.js';
 import { TopicScopeRegistry } from './topics.js';
 import {
@@ -85,6 +86,12 @@ export interface AppApiDeps {
   shared?: SharedConversations;
   /** Server-derived per-app topic scoping (APP_APNS_TOPICS). */
   topics?: TopicScopeRegistry;
+  /** Hestia's Private tab (household records); off when null or omitted. */
+  hestia?: {
+    records(userHandle: string): Promise<unknown[]>;
+    expiring(userHandle: string, days: number): Promise<unknown[]>;
+    reveal(userHandle: string, recordId: string, field: string): Promise<string>;
+  } | null;
 }
 
 export const MAX_BODY_BYTES = 30 * 1024 * 1024;
@@ -363,6 +370,34 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       return json(res, 200, { message: updated });
     }
 
+    if (route[0] === 'hestia' && route.length === 2) {
+      const hestia = deps.hestia;
+      if (!hestia) throw new HttpError(404, 'hestia is off');
+      const private_ = { 'Cache-Control': 'no-store' };
+      try {
+        if (method === 'GET' && route[1] === 'records') {
+          return json(res, 200, { records: await hestia.records(handle) }, private_);
+        }
+        if (method === 'GET' && route[1] === 'expiring') {
+          const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 60, 1), 366);
+          return json(res, 200, { records: await hestia.expiring(handle, days) }, private_);
+        }
+        if (method === 'POST' && route[1] === 'reveal') {
+          const body = await readJson(req);
+          const record = typeof body.record === 'string' ? body.record : '';
+          const field = typeof body.field === 'string' ? body.field : '';
+          if (!record || !field) throw new HttpError(400, 'record and field required');
+          return json(res, 200, { value: await hestia.reveal(handle, record, field) }, private_);
+        }
+      } catch (err) {
+        if (!(err instanceof HestiaUnavailable)) throw err;
+        const status = { 'not-allowed': 403, 'not-connected': 409, 'records-failed': 503, 'no-such-field': 404 }[
+          err.reason
+        ];
+        throw new HttpError(status, err.reason);
+      }
+    }
+
     if (method === 'GET' && route[0] === 'dashboard' && route.length === 1) {
       const board = deps.dashboard(handle);
       if (!board) throw new HttpError(404, 'no dashboard');
@@ -491,11 +526,12 @@ function publicDevice(d: Device): Record<string, unknown> {
   };
 }
 
-function json(res: http.ServerResponse, status: number, body: unknown): void {
+function json(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const data = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(data),
+    ...headers,
   });
   res.end(data);
 }

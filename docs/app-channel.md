@@ -63,12 +63,23 @@ All routes are under `/v1`; everything except `health` and `pair` needs `Authori
 | `GET /agents/:folder/avatar` | avatar image |
 | `GET /dashboard` | `{generatedAt, timezone, boards}`: boards from the collector file (`APP_DASHBOARD_FILE`, default `data/app-channel/dashboard.json`) whose `audience` lists the caller's handle; 404 when there is none |
 | `PUT /devices/me/push` `{apnsToken, environment}` | register for push; `environment` is `development` (direct installs) or `production` (TestFlight) |
+| `GET /hestia/records` | Private tab: every household record's `{id, title, fields, expires?}` (labels only, no values); Hestia users only, `no-store` |
+| `GET /hestia/expiring?days=60` | records expiring within `days` (1–366), soonest first: `{id, title, expires}` |
+| `POST /hestia/reveal` `{record, field}` | one value, audited (who, record, field; never the value); `no-store`. Errors: 403 not a Hestia user, 404 no such field, 409 records not connected, 503 records unreachable |
 
 Message: `{id, rev, conversationId, direction: in|out, kind: text|card, text (Markdown), card?: {questionId, title, question, options[{label, value, style?}], resolution?}, files[{id, filename, mimeType, size}], senderName, failure, category, items?, feedback: useful|not_useful|null, archivedAt, createdAt, updatedAt, expiresAt?}`.
 
 `expiresAt` marks a private text held only in the host's memory (a host-answered Hestia reply). The stored row has a placeholder. A client must drop the text at that time, never save it, and keep it out of previews; the server then re-sends the message with the placeholder.
 
 The channel keeps its own store in `data/app-channel/` (devices, pairing codes, message mirror, files, avatars); routing state stays in the central DB.
+
+## Hestia records (1Password)
+
+Hestia's records are one shared household set: every handle in `HESTIA_USERS` may read every record. With `HESTIA_RECORDS=1password` the host reads the vault named `HESTIA_OP_VAULT` (default `Household Records`) through `@1password/sdk`, using a read-only service-account token in `HESTIA_OP_TOKEN_FILE` (default `~/.config/hestia/op-token`, mode 600). Nothing is installed on the machine beyond NanoClaw's npm dependencies; the host needs outbound HTTPS to 1Password.
+
+- Fields offered: every non-empty field and the notes, except one-time codes, SSH keys and login passwords. A duplicate label gets its section name.
+- Expiry: a Date or month/year field whose label contains "expir" (Passport and Driver License items have one).
+- The list (labels and dates only) is reused for 5 minutes; a value is fetched fresh for each read and never cached.
 
 ## Quiet hours (install-wide)
 

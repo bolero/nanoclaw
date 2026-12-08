@@ -44,7 +44,10 @@ import {
   HESTIA_ENV_KEYS,
   HESTIA_PRIVATE_TTL_MS,
   HESTIA_TEXT,
+  hestiaExpiring,
+  hestiaRecords,
   hestiaReply,
+  hestiaReveal,
   readHestiaConfig,
   type HestiaConfig,
 } from './app/hestia.js';
@@ -430,6 +433,13 @@ export function createAppAdapter(
     dashboard: dashboardFor,
     listConversations,
     conversationExists,
+    hestia: config.hestia
+      ? {
+          records: (handle) => hestiaRecords(config.hestia!, handle),
+          expiring: (handle, days) => hestiaExpiring(config.hestia!, handle, days),
+          reveal: (handle, record, field) => hestiaReveal(config.hestia!, handle, record, field),
+        }
+      : null,
 
     async userDisplayName(handle) {
       return (await getUser(`app:${handle}`))?.display_name ?? null;

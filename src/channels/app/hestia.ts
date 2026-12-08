@@ -9,14 +9,19 @@
  * Record answers are private: the app channel keeps them in memory for 10 minutes and stores only a
  * placeholder. The model sees the question plus record titles and field labels, never a value.
  *
+ * Records are one shared household set (HESTIA_RECORDS=1password reads the HESTIA_OP_VAULT vault with
+ * the service-account token in HESTIA_OP_TOKEN_FILE); every Hestia user may read every record.
+ *
  * Off unless HESTIA_FOLDER, HESTIA_USERS and HESTIA_OLLAMA_URL are all set.
  */
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 import { DATA_DIR } from '../../config.js';
 import { log } from '../../log.js';
-import { demoRecords, mayRead, type RecordInfo, type RecordStore } from './hestia-records.js';
+import { onePasswordRecords } from './hestia-1password.js';
+import { demoRecords, type RecordInfo, type RecordStore } from './hestia-records.js';
 
 export const HESTIA_PRIVATE_TTL_MS = 10 * 60_000;
 
@@ -27,10 +32,8 @@ export interface HestiaConfig {
   users: string[];
   ollamaUrl: string;
   model: string;
-  /** Children whose records every user may read. */
-  children: string[];
-  /** Records for one asker; null = not connected. */
-  records: ((handle: string) => RecordStore) | null;
+  /** The household records; null = not connected. */
+  records: RecordStore | null;
   /** Who asked for which record and field, and the outcome. Never a value or the question. */
   auditFile: string;
 }
@@ -40,8 +43,9 @@ export const HESTIA_ENV_KEYS = [
   'HESTIA_USERS',
   'HESTIA_OLLAMA_URL',
   'HESTIA_MODEL',
-  'HESTIA_CHILDREN',
   'HESTIA_RECORDS',
+  'HESTIA_OP_TOKEN_FILE',
+  'HESTIA_OP_VAULT',
 ] as const;
 
 const csv = (value: string | undefined): string[] =>
@@ -60,10 +64,20 @@ export function readHestiaConfig(get: (key: string) => string | undefined): Hest
     users,
     ollamaUrl,
     model: get('HESTIA_MODEL')?.trim() || 'gemma4:26b-a4b',
-    children: csv(get('HESTIA_CHILDREN')),
-    records: get('HESTIA_RECORDS')?.trim() === 'demo' ? demoRecords : null,
+    records: recordsFrom(get),
     auditFile: path.join(DATA_DIR, 'hestia-audit.jsonl'),
   };
+}
+
+function recordsFrom(get: (key: string) => string | undefined): RecordStore | null {
+  const kind = get('HESTIA_RECORDS')?.trim();
+  if (kind === 'demo') return demoRecords;
+  if (kind !== '1password') return null;
+  const tokenFile = (get('HESTIA_OP_TOKEN_FILE')?.trim() || '~/.config/hestia/op-token').replace(
+    /^~(?=\/)/,
+    os.homedir(),
+  );
+  return onePasswordRecords({ tokenFile, vault: get('HESTIA_OP_VAULT')?.trim() || 'Household Records' });
 }
 
 export const HESTIA_INTENTS = ['help', 'list', 'lookup', 'expiry', 'tell', 'unknown'] as const;
@@ -102,7 +116,7 @@ export const HESTIA_TEXT = {
     "I'm Hestia. I run on the model at home. Ask for a value (“what's the number on …?”), an expiry date, or which records I have. Answers disappear after 10 minutes.",
   noRecord: "I couldn't match that to one record and field. Ask “which records do you have?” to see them.",
   noExpiry: 'That record has no expiry date.',
-  noRecords: 'There are no records you can see.',
+  noRecords: 'There are no household records yet.',
   noTell: "I can't pass things on yet.",
   recordsFailed: "I can't reach the records right now.",
   deleted: 'Private answer, kept for 10 minutes only. Ask again if you need it.',
@@ -147,7 +161,12 @@ export async function classify(config: HestiaConfig, text: string, records: Reco
 }
 
 /** Append one audit line. Throws when it cannot be written: no audit line, no value. */
-function audit(config: HestiaConfig, handle: string, choice: HestiaChoice, outcome: string): void {
+function audit(
+  config: HestiaConfig,
+  handle: string,
+  choice: { intent: string; record: RecordInfo | null; field: string | null },
+  outcome: string,
+): void {
   const line = {
     at: new Date().toISOString(),
     user: handle,
@@ -205,12 +224,12 @@ export async function hestiaReply(
 ): Promise<HestiaReply> {
   if (!config.users.includes(handle)) return { text: HESTIA_TEXT.notAllowed, failure: true };
   if (hasAttachments || !text.trim()) return { text: HESTIA_TEXT.attachment, failure: false };
-  const store = config.records?.(handle) ?? null;
+  const store = config.records;
   let visible: RecordInfo[] = [];
   let choice: HestiaChoice;
   /* eslint-disable no-catch-all/no-catch-all -- any failure means "not answered"; there is no fallback model */
   try {
-    if (store) visible = (await store.list()).filter((r) => mayRead(handle, config.children, r));
+    if (store) visible = await store.list();
   } catch (err) {
     log.warn('Hestia: records failed', { error: err instanceof Error ? err.name : 'unknown' });
     return { text: HESTIA_TEXT.recordsFailed, failure: true };
@@ -232,4 +251,66 @@ export async function hestiaReply(
     return { text: HESTIA_TEXT.recordsFailed, failure: true };
   }
   /* eslint-enable no-catch-all/no-catch-all */
+}
+
+/** Why the Private tab could not answer; the app shows its own text for each. */
+export class HestiaUnavailable extends Error {
+  constructor(readonly reason: 'not-allowed' | 'not-connected' | 'records-failed' | 'no-such-field') {
+    super(reason);
+  }
+}
+
+/** Any store failure is "records unreachable"; the log carries no value or question. */
+async function fromStore<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    log.warn('Hestia: records failed', { error: err instanceof Error ? err.name : 'unknown' });
+    throw new HestiaUnavailable('records-failed');
+  }
+}
+
+async function storeFor(config: HestiaConfig, handle: string): Promise<RecordStore> {
+  if (!config.users.includes(handle)) throw new HestiaUnavailable('not-allowed');
+  if (!config.records) throw new HestiaUnavailable('not-connected');
+  return config.records;
+}
+
+/** Titles, field labels and expiry dates for the Private tab. No values. */
+export async function hestiaRecords(config: HestiaConfig, handle: string): Promise<RecordInfo[]> {
+  const store = await storeFor(config, handle);
+  return fromStore(() => store.list());
+}
+
+/** Records expiring on or before today + days, soonest first (titles and dates only). */
+export async function hestiaExpiring(
+  config: HestiaConfig,
+  handle: string,
+  days: number,
+  now = new Date(),
+): Promise<Array<{ id: string; title: string; expires: string }>> {
+  const until = new Date(now.getTime() + days * 86_400_000).toISOString().slice(0, 10);
+  return (await hestiaRecords(config, handle))
+    .filter((r): r is RecordInfo & { expires: string } => !!r.expires && r.expires <= until)
+    .map(({ id, title, expires }) => ({ id, title, expires }))
+    .sort((a, b) => a.expires.localeCompare(b.expires));
+}
+
+/** One value, shown in the Private tab after Face ID. Audited (never the value); no audit, no value. */
+export async function hestiaReveal(
+  config: HestiaConfig,
+  handle: string,
+  recordId: string,
+  field: string,
+): Promise<string> {
+  const records = await hestiaRecords(config, handle);
+  const record = records.find((r) => r.id === recordId) ?? null;
+  const choice = { intent: 'reveal', record, field };
+  if (!record || !record.fields.includes(field)) {
+    audit(config, handle, choice, 'no match');
+    throw new HestiaUnavailable('no-such-field');
+  }
+  const value = await fromStore(() => config.records!.read(record.id, field));
+  audit(config, handle, choice, 'revealed');
+  return value;
 }
