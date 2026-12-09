@@ -27,6 +27,8 @@ import path from 'path';
 
 import { TIMEZONE } from '../config.js';
 import { getAgentGroup } from '../db/agent-groups.js';
+import { getPendingApproval } from '../db/sessions.js';
+import { isOwnerOnlyAction } from '../modules/approvals/primitive.js';
 import {
   getMessagingGroupAgents,
   getMessagingGroupByPlatform,
@@ -433,6 +435,19 @@ export function createAppAdapter(
     dashboard: dashboardFor,
     listConversations,
     conversationExists,
+    async ownerOnlyCard(message) {
+      const approval = message.card ? await getPendingApproval(message.card.questionId) : undefined;
+      if (!approval) return false;
+      let payload: Record<string, unknown> | null = null;
+      /* eslint-disable no-catch-all/no-catch-all -- unreadable payload: judge by the action alone */
+      try {
+        payload = JSON.parse(approval.payload) as Record<string, unknown>;
+      } catch {
+        payload = null;
+      }
+      /* eslint-enable no-catch-all/no-catch-all */
+      return isOwnerOnlyAction(approval.action, payload);
+    },
     hestia: config.hestia
       ? {
           records: (handle) => hestiaRecords(config.hestia!, handle),

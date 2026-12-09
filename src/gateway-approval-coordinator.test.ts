@@ -29,6 +29,8 @@ vi.mock('./config.js', async () => {
 });
 
 vi.mock('./modules/approvals/primitive.js', () => ({
+  // Used by the real response handler's click check; gateway approvals are never owner-only ops.
+  isOwnerOnlyAction: () => false,
   pickApprover: async () => ['fixture:owner'],
   pickApprovalDelivery: async (users: string[]) => ({
     userId: users[0],

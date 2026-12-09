@@ -216,7 +216,8 @@ describe('hestia in the app channel', () => {
     const res = await fetch(`${base}/v1/pair`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, deviceName: 'p' }),
+      // The main app registers its APNs topic; the Private tab answers only that app.
+      body: JSON.stringify({ code, deviceName: 'p', topic: 'x' }),
     });
     token = ((await res.json()) as { token: string }).token;
     store.setApnsToken(store.listDevices('alex')[0]!.id, 'ab'.repeat(32), 'development');

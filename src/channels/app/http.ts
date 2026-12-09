@@ -86,6 +86,11 @@ export interface AppApiDeps {
   shared?: SharedConversations;
   /** Server-derived per-app topic scoping (APP_APNS_TOPICS). */
   topics?: TopicScopeRegistry;
+  /**
+   * True when a card asks for an owner-only (ops) approval. Those may be answered only from a
+   * device registered on one of our apps (APNs topic set), never from a bare test or old token.
+   */
+  ownerOnlyCard?(message: AppMessage): Promise<boolean>;
   /** Hestia's Private tab (household records); off when null or omitted. */
   hestia?: {
     records(userHandle: string): Promise<unknown[]>;
@@ -321,6 +326,9 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       }
       if (message.card.resolution) throw new HttpError(409, 'already answered');
       if (!message.card.options.some((o) => o.value === value)) throw new HttpError(400, 'unknown option');
+      if (!device.apnsTopic && (await deps.ownerOnlyCard?.(message))) {
+        throw new HttpError(403, 'answer this from the Relay or Argus app');
+      }
       return json(res, 200, { message: await deps.answerCard(device, message, value) });
     }
 
@@ -373,6 +381,11 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     if (route[0] === 'hestia' && route.length === 2) {
       const hestia = deps.hestia;
       if (!hestia) throw new HttpError(404, 'hestia is off');
+      // Household records only from the main app (default APNs topic), never from a dedicated
+      // app such as Argus or from a device that never registered with an app.
+      if (topics.defaultTopic && device.apnsTopic !== topics.defaultTopic) {
+        throw new HttpError(403, 'not-allowed');
+      }
       const private_ = { 'Cache-Control': 'no-store' };
       try {
         if (method === 'GET' && route[1] === 'records') {
