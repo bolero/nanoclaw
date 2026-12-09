@@ -23,8 +23,9 @@ function readEnvFile(): Record<string, string> {
 export function dockhand(): { base: string; token: string } {
   const env = readEnvFile();
   const token = env.DOCKHAND_TOKEN;
-  if (!token) throw new Error('Dockhand token is not configured on the host.');
-  return { base: (env.DOCKHAND_URL ?? 'https://docker.bhlr.dev').replace(/\/$/, ''), token };
+  const base = (env.DOCKHAND_URL ?? '').replace(/\/$/, '');
+  if (!token || !base) throw new Error('Dockhand URL/token is not configured on the host.');
+  return { base, token };
 }
 
 export async function getJson(base: string, token: string, p: string): Promise<{ status: number; body: unknown }> {

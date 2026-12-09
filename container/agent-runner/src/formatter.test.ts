@@ -441,7 +441,7 @@ describe('asked_in on agent-to-agent messages', () => {
   });
 
   it('ignores askedIn on non-agent rows', () => {
-    insertAgentRow('c1', { text: 'hi', sender: 'Bavya', askedIn: 'app:bolero:family' }, 'app');
+    insertAgentRow('c1', { text: 'hi', sender: 'Jordan', askedIn: 'app:bolero:family' }, 'app');
     expect(formatMessages(getPendingMessages())).not.toContain('asked_in=');
   });
 });

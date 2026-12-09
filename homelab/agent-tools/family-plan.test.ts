@@ -22,14 +22,14 @@ describe('family plan', () => {
 
   it('adds drives once, sets drivers, lists the open ones', () => {
     const f = fresh();
-    const id = main(['drive', 'add', '2026-11-17', '16:00', 'Ballet', '--who', 'Aanya'], f, TODAY);
+    const id = main(['drive', 'add', '2026-11-17', '16:00', 'Ballet', '--who', 'Sam'], f, TODAY);
     expect(main(['drive', 'add', '2026-11-17', '16:00', 'ballet'], f, TODAY)).toBe(id);
     main(['drive', 'add', '2026-11-16', '-', 'Gymnastics'], f, TODAY);
     expect(JSON.parse(main(['drive', 'open'], f, TODAY)).map((d: { title: string }) => d.title)).toEqual([
       'Gymnastics',
       'Ballet',
     ]);
-    main(['drive', 'set', id, '--drop', 'Bavya', '--pickup', 'Abhijeet'], f, TODAY);
+    main(['drive', 'set', id, '--drop', 'Jordan', '--pickup', 'Alex'], f, TODAY);
     expect(JSON.parse(main(['drive', 'open'], f, TODAY)).map((d: { title: string }) => d.title)).toEqual([
       'Gymnastics',
     ]);

@@ -19,8 +19,8 @@ const fake = (routes: Record<string, any>) => {
 
 const USERS = {
   results: [
-    { id: 1, displayName: 'Abhijeet', jellyfinUsername: 'bolero' },
-    { id: 2, displayName: 'Bavya', jellyfinUsername: 'Bavya' },
+    { id: 1, displayName: 'Alex', jellyfinUsername: 'bolero' },
+    { id: 2, displayName: 'Jordan', jellyfinUsername: 'Jordan' },
   ],
 };
 
@@ -60,10 +60,10 @@ describe('seerr tool', () => {
       'GET /tv/77': { name: 'Bluey', firstAirDate: '2018-10-01', mediaInfo: { status: 4 } },
       'POST /request': { id: 31, status: 2 },
     });
-    const out: any = await main(['request', 'tv', '77', '--for', 'bavya', '--seasons', '3'], f, 'https://x');
+    const out: any = await main(['request', 'tv', '77', '--for', 'jordan', '--seasons', '3'], f, 'https://x');
     const post = calls.find((c) => c.method === 'POST');
     expect(post?.body).toEqual({ mediaType: 'tv', mediaId: 77, userId: 2, seasons: [3] });
-    expect(out).toMatchObject({ done: true, requestId: 31, title: 'Bluey (2018)', for: 'Bavya', request: 'approved' });
+    expect(out).toMatchObject({ done: true, requestId: 31, title: 'Bluey (2018)', for: 'Jordan', request: 'approved' });
   });
 
   it('does not request what is already available, and needs a known person', async () => {
@@ -71,7 +71,7 @@ describe('seerr tool', () => {
       'GET /user': USERS,
       'GET /movie/5': { title: 'Up', releaseDate: '2009-05-28', mediaInfo: { status: 5 } },
     });
-    expect(await main(['request', 'movie', '5', '--for', 'Abhijeet'], f, 'https://x')).toMatchObject({
+    expect(await main(['request', 'movie', '5', '--for', 'Alex'], f, 'https://x')).toMatchObject({
       done: false,
       reason: 'already available',
     });
@@ -81,14 +81,14 @@ describe('seerr tool', () => {
   });
 
   it('lists pending requests and approves one', async () => {
-    const req = { id: 40, type: 'movie', status: 1, createdAt: '2026-11-22T10:00:00Z', requestedBy: { displayName: 'Anika' }, media: { tmdbId: 5, status: 2 } };
+    const req = { id: 40, type: 'movie', status: 1, createdAt: '2026-11-22T10:00:00Z', requestedBy: { displayName: 'Maya' }, media: { tmdbId: 5, status: 2 } };
     const { f } = fake({
       'GET /request': { results: [req] },
       'GET /movie/5': { title: 'Up', releaseDate: '2009-05-28' },
       'POST /request/40/approve': { ...req, status: 2 },
     });
     const pending: any = await main(['pending'], f, 'https://x');
-    expect(pending.pending[0]).toMatchObject({ requestId: 40, title: 'Up (2009)', requestedBy: 'Anika', request: 'waiting for approval' });
+    expect(pending.pending[0]).toMatchObject({ requestId: 40, title: 'Up (2009)', requestedBy: 'Maya', request: 'waiting for approval' });
     const ok: any = await main(['approve', '40'], f, 'https://x');
     expect(ok).toMatchObject({ done: true, requestId: 40, request: 'approved' });
   });

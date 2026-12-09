@@ -1,9 +1,9 @@
 /**
  * Shared app conversations: one chat several app users see, e.g. the household's Family
- * chat (`app:family` with bolero and bavya) answered by the family agent. Each message is
+ * chat (`app:family` with bolero and jordan) answered by the family agent. Each message is
  * still stored once; members read it through these checks instead of `conversationOwner`.
  *
- * Config: APP_SHARED_CONVERSATIONS="app:family=bolero,bavya" (several separated by `;`).
+ * Config: APP_SHARED_CONVERSATIONS="app:family=bolero,jordan" (several separated by `;`).
  * A shared id is `app:<name>` where <name> is not a member's handle, so it never collides
  * with a personal Home chat.
  */

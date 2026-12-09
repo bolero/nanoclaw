@@ -60,7 +60,7 @@ export interface DashDay {
   date: string;
   label: string;
   events: DashEvent[];
-  /** One line of work blocks for the day, e.g. "Abhijeet busy 7:30–8:30, 4:00–5:30". */
+  /** One line of work blocks for the day, e.g. "Alex busy 7:30–8:30, 4:00–5:30". */
   busy?: string;
 }
 
@@ -340,7 +340,7 @@ export class CalendarReader {
 export interface BusyOptions {
   /** Original event titles that mark work blocks, lower-case (e.g. "blocked time"). */
   titles: string[];
-  /** Line prefix, e.g. "Abhijeet busy". */
+  /** Line prefix, e.g. "Alex busy". */
   label: string;
   /** Only blocks that start before `before` or end after `after` (HH:MM, local); both unset = all. */
   before?: string;

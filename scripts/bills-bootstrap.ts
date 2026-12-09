@@ -3,7 +3,7 @@
  * bill mail in each listed mailbox, asks the LOCAL model (Ollama) which account each mail is for,
  * and writes a PROPOSED registry for the owner to check. Nothing in Reminders is changed.
  *
- *   pnpm exec tsx scripts/bills-bootstrap.ts --mailbox personal=Abhijeet --mailbox bavya=Bavya
+ *   pnpm exec tsx scripts/bills-bootstrap.ts --mailbox personal=Alex --mailbox jordan=Jordan
  *     [--days 90] [--max 300] [--out ~/.config/nanoclaw/bills.proposed.yaml]
  *     [--reminders <bridge url>] [--notify <handle>]
  *   pnpm exec tsx scripts/bills-bootstrap.ts --create <proposed.yaml> --reminders <bridge url> [--list Bills]
@@ -15,7 +15,7 @@
  * table is sent to that person's app (agents never see app notices).
  *
  *   pnpm exec tsx scripts/bills-bootstrap.ts --payments <proposed.yaml> --reminders <bridge url>
- *     --mailbox personal=Abhijeet --mailbox bavya=Bavya [--days 90] [--notify <handle>] [--dry-run]
+ *     --mailbox personal=Alex --mailbox jordan=Jordan [--days 90] [--notify <handle>] [--dry-run]
  *
  * --payments looks, per account, for payment confirmation mail from the same sender domains (in the
  * person's inbox; both for Home), has the local model confirm it is a payment confirmation for that

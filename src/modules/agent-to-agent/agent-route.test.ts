@@ -266,7 +266,7 @@ describe('routeAgentMessage return-path', () => {
       {
         id: 'from-chat',
         platform_id: B,
-        content: JSON.stringify({ text: 'look up', askedIn: 'app:bavya:family' }),
+        content: JSON.stringify({ text: 'look up', askedIn: 'app:jordan:family' }),
         in_reply_to: null,
       },
       chatSession,
@@ -315,10 +315,10 @@ describe('routeAgentMessage return-path', () => {
     }
 
     it('names the one person whose message was being handled', async () => {
-      await chatIn('old-bavya', 'app:bavya', '2026-12-08T10:00:00.000Z');
+      await chatIn('old-jordan', 'app:jordan', '2026-12-08T10:00:00.000Z');
       await chatIn('now-bolero', 'app:bolero', '2026-12-08T10:05:00.000Z');
       outbound('out-1', '2026-12-08 10:05:10', [
-        ['old-bavya', 'completed', '2026-12-08 10:01:00'], // finished before the write: not in play
+        ['old-jordan', 'completed', '2026-12-08 10:01:00'], // finished before the write: not in play
         ['now-bolero', 'processing', '2026-12-08 10:05:01'],
       ]);
       expect(await resolveAskedBy(S1, 'out-1')).toBe('app:bolero');
@@ -326,19 +326,19 @@ describe('routeAgentMessage return-path', () => {
 
     it('counts a message that finished after the write, and is null when two people were in play', async () => {
       await chatIn('m-bolero', 'app:bolero', '2026-12-08T11:00:00.000Z');
-      await chatIn('m-bavya', 'app:bavya', '2026-12-08T11:00:01.000Z');
+      await chatIn('m-jordan', 'app:jordan', '2026-12-08T11:00:01.000Z');
       outbound('out-2', '2026-12-08 11:00:05', [
         ['m-bolero', 'completed', '2026-12-08 11:00:09'],
-        ['m-bavya', 'completed', '2026-12-08 11:00:09'],
+        ['m-jordan', 'completed', '2026-12-08 11:00:09'],
       ]);
       expect(await resolveAskedBy(S1, 'out-2')).toBeNull();
     });
 
     it('ignores context-only chatter that did not wake the agent (the other parent talking without @pip)', async () => {
-      await chatIn('ctx-bavya', 'app:bavya', '2026-12-08T13:00:00.000Z', false);
+      await chatIn('ctx-jordan', 'app:jordan', '2026-12-08T13:00:00.000Z', false);
       await chatIn('ask-bolero', 'app:bolero', '2026-12-08T13:00:05.000Z');
       outbound('out-4', '2026-12-08 13:00:10', [
-        ['ctx-bavya', 'processing', '2026-12-08 13:00:06'],
+        ['ctx-jordan', 'processing', '2026-12-08 13:00:06'],
         ['ask-bolero', 'processing', '2026-12-08 13:00:06'],
       ]);
       expect(await resolveAskedBy(S1, 'out-4')).toBe('app:bolero');

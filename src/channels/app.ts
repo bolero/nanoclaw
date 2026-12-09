@@ -245,7 +245,7 @@ export function createAppAdapter(
       log.debug('App push skipped', { reason: decision.reason });
       return;
     }
-    // In a shared chat a member's own message is titled with their name ("Bavya in Family").
+    // In a shared chat a member's own message is titled with their name ("Jordan in Family").
     const title =
       message.direction === 'in' && shared.isShared(message.conversationId)
         ? `${message.senderName ?? message.userHandle} in ${shared.title(message.conversationId)}`

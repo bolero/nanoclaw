@@ -7,9 +7,9 @@ type Call = { method: string; url: string; body?: any };
 const CFG: Config = {
   url: 'https://books.example',
   people: {
-    abhijeet: { userId: 1, libraryId: 1 },
-    bavya: { userId: 4, libraryId: 11 },
-    anika: { userId: 2, libraryId: 10 },
+    alex: { userId: 1, libraryId: 1 },
+    jordan: { userId: 4, libraryId: 11 },
+    maya: { userId: 2, libraryId: 10 },
   },
 };
 
@@ -50,8 +50,8 @@ const REQ = (over: Record<string, any> = {}) => ({
   title: 'The Wild Robot',
   authors: ['Peter Brown'],
   mediaKind: 'audiobook',
-  requesterName: 'Anika',
-  targetLibraryName: 'Anika',
+  requesterName: 'Maya',
+  targetLibraryName: 'Maya',
   status: 'pending',
   createdAt: '2026-11-27T10:00:00Z',
   companionRequestId: null,
@@ -62,7 +62,7 @@ group('bookorbit tool', () => {
   it('parses flags and finds people by first name', () => {
     expect(parseArgs(['search', 'wild', 'robot', '--kind', 'ebook'])).toEqual({ pos: ['search', 'wild', 'robot'], opts: { kind: 'ebook' } });
     expect(() => parseArgs(['request', '--for'])).toThrow(/needs a value/);
-    expect(findPerson(CFG, 'Anika B')).toEqual({ name: 'anika', userId: 2, libraryId: 10 });
+    expect(findPerson(CFG, 'Maya B')).toEqual({ name: 'maya', userId: 2, libraryId: 10 });
     expect(() => findPerson(CFG, 'Zed')).toThrow(/no family member/);
   });
 
@@ -104,26 +104,26 @@ group('bookorbit tool', () => {
       'POST /book-requests': { request: REQ(), subscribed: false },
       'POST /admin/book-requests/7/approve': REQ({ status: 'approved' }),
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'Anika', '--kind', 'audiobook'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'Maya', '--kind', 'audiobook'], f, CFG);
     expect(calls[0].url).toBe('/metadata-fetch/lookup?provider=audible&id=B0ABC');
     expect(calls[2].body).toMatchObject({ userId: 2, mediaKind: 'audiobook', targetLibraryId: 10, title: 'The Wild Robot' });
     expect(calls[3]).toMatchObject({ method: 'POST', url: '/admin/book-requests/7/approve', body: {} });
-    expect(out).toMatchObject({ done: true, for: 'Anika', requestId: 7, library: 'Anika', status: 'approved, looking for a download' });
+    expect(out).toMatchObject({ done: true, for: 'Maya', requestId: 7, library: 'Maya', status: 'approved, looking for a download' });
   });
 
   it('does not approve a parent request again, or one that joined an existing request', async () => {
     const { f, calls } = fake({
       'GET /metadata-fetch/lookup': CAND,
-      'POST /book-requests': { request: REQ({ status: 'approved', requesterName: 'Abhijeet', targetLibraryName: 'Abhijeet' }), subscribed: false },
+      'POST /book-requests': { request: REQ({ status: 'approved', requesterName: 'Alex', targetLibraryName: 'Alex' }), subscribed: false },
       'GET /admin/book-requests/7/releases': { releases: [] },
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'abhijeet', '--kind', 'ebook'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'alex', '--kind', 'ebook'], f, CFG);
     expect(calls[2].body).toMatchObject({ userId: 1, mediaKind: 'ebook', targetLibraryId: 1 });
     expect(calls.map((c) => c.url)).not.toContain('/admin/book-requests/7/approve');
     expect(out).toMatchObject({ status: 'approved, looking for a download', download: 'no releases found', tryShelfmark: true });
 
     const j = fake({ 'GET /metadata-fetch/lookup': CAND, 'POST /book-requests': { request: REQ(), subscribed: true } });
-    const out2: any = await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'audiobook'], j.f, CFG);
+    const out2: any = await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'audiobook'], j.f, CFG);
     expect(j.calls).toHaveLength(3);
     expect(out2.joinedExisting).toBe(true);
   });
@@ -136,7 +136,7 @@ group('bookorbit tool', () => {
         audiobook: { request: REQ({ id: 9, status: 'approved' }), subscribed: true },
       },
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'bavya', '--kind', 'both'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'jordan', '--kind', 'both'], f, CFG);
     expect(calls[2].body).toMatchObject({ userId: 4, ebook: { targetLibraryId: 11 }, audiobook: { targetLibraryId: 11 } });
     expect(calls.some((c) => c.url.endsWith('/approve'))).toBe(false);
     expect(out.ebook.requestId).toBe(8);
@@ -153,7 +153,7 @@ group('bookorbit tool', () => {
       'POST /admin/book-requests/8/approve': REQ({ id: 8, mediaKind: 'ebook', status: 'approved' }),
       'POST /admin/book-requests/9/approve': REQ({ id: 9, status: 'approved' }),
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'both'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'both'], f, CFG);
     const approvals = calls.map((c) => c.url).filter((u) => u.endsWith('/approve'));
     expect(approvals).toEqual(['/admin/book-requests/8/approve', '/admin/book-requests/9/approve']);
     expect(out.ebook.status).toBe('approved, looking for a download');
@@ -185,7 +185,7 @@ group('bookorbit tool', () => {
       },
       'POST /admin/book-requests/7/grab': REQ({ status: 'grabbed' }),
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'audiobook'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'audiobook'], f, CFG);
     expect(calls.at(-1)).toMatchObject({ url: '/admin/book-requests/7/grab', body: { indexerId: 3, releaseGuid: 'g-1' } });
     expect(out).toMatchObject({ status: 'download found', grabbed: { guid: 'g-1', sizeMB: 412, score: 91 } });
   });
@@ -198,7 +198,7 @@ group('bookorbit tool', () => {
       'GET /admin/book-requests/7/releases': { releases },
       'POST /admin/book-requests/7/grab': REQ({ status: 'grabbed' }),
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'bavya', '--kind', 'audiobook'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'jordan', '--kind', 'audiobook'], f, CFG);
     expect(out.download).toBe('choose a release');
     expect(out.choices.map((r: any) => r.guid)).toEqual(['b', 'a', 'c']);
     expect(calls.some((c) => c.url.endsWith('/grab'))).toBe(false);
@@ -214,7 +214,7 @@ group('bookorbit tool', () => {
       'POST /book-requests': { request: REQ({ status: 'approved' }), subscribed: false },
       'GET /admin/book-requests/7/releases': { status: 502, body: { message: 'Prowlarr is down' } },
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'bavya', '--kind', 'audiobook'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'jordan', '--kind', 'audiobook'], f, CFG);
     expect(out).toMatchObject({ done: true, requestId: 7 });
     expect(out.download).toMatch(/release search failed: .*502: Prowlarr is down/);
   });
@@ -292,10 +292,10 @@ group('bookorbit tool', () => {
 
   it('check reports a request, linking a finished Shelfmark file first', async () => {
     const one = (r: any, extra: any = {}) => fake({ 'GET /book-requests/7': r, ...extra }).f;
-    expect(await main(['check', '7'], one(REQ({ status: 'available' })), CFG)).toEqual({ state: 'done', detail: 'The Wild Robot (audiobook, for Anika): in the library' });
+    expect(await main(['check', '7'], one(REQ({ status: 'available' })), CFG)).toEqual({ state: 'done', detail: 'The Wild Robot (audiobook, for Maya): in the library' });
     expect(await main(['check', '7'], one(REQ({ status: 'failed', statusReason: 'no releases' })), CFG)).toEqual({
       state: 'failed',
-      detail: 'The Wild Robot (audiobook, for Anika): failed (no releases)',
+      detail: 'The Wild Robot (audiobook, for Maya): failed (no releases)',
     });
     const approved = REQ({ status: 'approved', targetLibraryId: 10 });
     expect(await main(['check', '7'], one(approved, { 'GET /book-dock/files': { items: [] } }), CFG)).toMatchObject({ state: 'pending' });
@@ -305,7 +305,7 @@ group('bookorbit tool', () => {
 
   it('requires --kind and --for', async () => {
     const { f } = fake({});
-    await expect(main(['request', 'audible', 'B0ABC', '--for', 'anika'], f, CFG)).rejects.toThrow(/--kind/);
+    await expect(main(['request', 'audible', 'B0ABC', '--for', 'maya'], f, CFG)).rejects.toThrow(/--kind/);
     await expect(main(['request', 'audible', 'B0ABC', '--kind', 'ebook'], f, CFG)).rejects.toThrow(/--for/);
   });
 
@@ -317,7 +317,7 @@ group('bookorbit tool', () => {
     });
     const p: any = await main(['pending'], f, CFG);
     expect(calls[0].url).toContain('status=pending');
-    expect(p.pending[0]).toMatchObject({ requestId: 7, for: 'Anika', status: 'waiting for a parent' });
+    expect(p.pending[0]).toMatchObject({ requestId: 7, for: 'Maya', status: 'waiting for a parent' });
     expect(await main(['approve', '7'], f, CFG)).toMatchObject({ done: true, status: 'approved, looking for a download' });
     expect(await main(['decline', '7'], f, CFG)).toMatchObject({ done: true, status: 'declined' });
     expect(calls.at(-1)?.url).toBe('/admin/book-requests/7/reject');
@@ -348,7 +348,7 @@ group('lookalike listings', () => {
     const out: any = await main(['search', 'wild', 'robot'], f, CFG);
     expect(out.results.map((r: any) => r.providerId)).toEqual(['B0ABC']);
     expect(out.hiddenLookalikes).toBe(1);
-    await expect(main(['request', 'audible', 'FAKE', '--for', 'anika', '--kind', 'audiobook'], f, CFG)).rejects.toThrow(/lookalike/);
+    await expect(main(['request', 'audible', 'FAKE', '--for', 'maya', '--kind', 'audiobook'], f, CFG)).rejects.toThrow(/lookalike/);
   });
 
   it('says why an approved knock-off request finds nothing', async () => {
@@ -388,12 +388,12 @@ group('preferred formats', () => {
       'POST /book-requests/pairs': { ebook: { request: REQ({ status: 'available', mediaKind: 'ebook' }) }, audiobook: { request: REQ({ status: 'available' }) } },
     };
     const a = fake(routes);
-    await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'both'], a.f, CFG);
+    await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'both'], a.f, CFG);
     const pair = a.calls.find((c) => c.url === '/book-requests/pairs')!.body;
     expect(pair.ebook.preferredFormats).toEqual(['epub']);
     expect(pair.audiobook.preferredFormats).toEqual(['m4b', 'm4a']);
     const b = fake(routes);
-    await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'audiobook'], b.f, { ...CFG, preferredFormats: { audiobook: ['mp3'] } });
+    await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'audiobook'], b.f, { ...CFG, preferredFormats: { audiobook: ['mp3'] } });
     expect(b.calls.find((c) => c.url === '/book-requests')!.body.preferredFormats).toEqual(['mp3']);
   });
 });
@@ -406,7 +406,7 @@ group('already in their library', () => {
   };
   it('files nothing when the person already has that format', async () => {
     const { f, calls } = fake({ ...base, 'GET /books/search': [{ id: 1, title: 'The Wild Robot', authors: ['Peter Brown'], libraryId: 10, formats: ['m4b'] }] });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'audiobook'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'audiobook'], f, CFG);
     expect(out).toMatchObject({ done: false, alreadyInLibrary: ['audiobook'] });
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
@@ -418,7 +418,7 @@ group('already in their library', () => {
         { id: 2, title: 'The Wild Robot', authors: ['Peter Brown'], libraryId: 1, formats: ['epub'] },
       ],
     });
-    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'anika', '--kind', 'both'], f, CFG);
+    const out: any = await main(['request', 'audible', 'B0ABC', '--for', 'maya', '--kind', 'both'], f, CFG);
     const post = calls.find((c) => c.method === 'POST')!;
     expect(post.url).toBe('/book-requests');
     expect(post.body.mediaKind).toBe('ebook');
@@ -431,7 +431,7 @@ group('already in their library', () => {
       'POST /book-requests/availability': [{ ownedBookId: 2 }],
       'GET /books/search': [{ id: 2, title: 'The Wild Robot', authors: ['Peter Brown'], libraryId: 1, formats: ['epub'] }],
     });
-    const out: any = await main(['search', 'wild', 'robot', '--for', 'anika'], f, CFG);
+    const out: any = await main(['search', 'wild', 'robot', '--for', 'maya'], f, CFG);
     expect(out.results[0]).toMatchObject({ inAFamilyLibrary: true });
     expect(out.results[0].inTheirLibrary).toBeUndefined();
   });
@@ -439,24 +439,24 @@ group('already in their library', () => {
 
 group('has', () => {
   const lib = [
-    { id: 1, title: 'Exit Strategy', authors: ['Lee Child, Andrew Child'], libraryId: 1, libraryName: 'Abhijeet', formats: ['epub', 'mp3'] },
-    { id: 2, title: 'Exit Strategy', authors: ['Lee Child, Andrew Child'], libraryId: 10, libraryName: 'Anika', formats: ['m4b'] },
-    { id: 3, title: 'Exit Strategy', authors: ['Someone Else'], libraryId: 11, libraryName: 'Bavya', formats: ['pdf'] },
+    { id: 1, title: 'Exit Strategy', authors: ['Lee Child, Andrew Child'], libraryId: 1, libraryName: 'Alex', formats: ['epub', 'mp3'] },
+    { id: 2, title: 'Exit Strategy', authors: ['Lee Child, Andrew Child'], libraryId: 10, libraryName: 'Maya', formats: ['m4b'] },
+    { id: 3, title: 'Exit Strategy', authors: ['Someone Else'], libraryId: 11, libraryName: 'Jordan', formats: ['pdf'] },
   ];
   it('lists every family copy with its formats, filtered by author', async () => {
     const { f, calls } = fake({ 'GET /books/search': lib });
     const out: any = await main(['has', 'Exit', 'Strategy', '--author', 'Lee Child'], f, CFG);
     expect(calls[0].url).toBe('/books/search?q=Exit+Strategy');
     expect(out.books).toEqual([
-      { title: 'Exit Strategy', authors: 'Lee Child, Andrew Child', library: 'Abhijeet', ebook: true, audiobook: true, formats: 'epub, mp3', series: undefined },
-      { title: 'Exit Strategy', authors: 'Lee Child, Andrew Child', library: 'Anika', ebook: undefined, audiobook: true, formats: 'm4b', series: undefined },
+      { title: 'Exit Strategy', authors: 'Lee Child, Andrew Child', library: 'Alex', ebook: true, audiobook: true, formats: 'epub, mp3', series: undefined },
+      { title: 'Exit Strategy', authors: 'Lee Child, Andrew Child', library: 'Maya', ebook: undefined, audiobook: true, formats: 'm4b', series: undefined },
     ]);
   });
   it('narrows to one person, and says when nothing is there', async () => {
     const { f } = fake({ 'GET /books/search': lib });
-    const out: any = await main(['has', 'Exit Strategy', '--for', 'anika'], f, CFG);
-    expect(out.books.map((b: any) => b.library)).toEqual(['Anika']);
-    const none: any = await main(['has', 'Exit Strategy', '--for', 'bavya', '--author', 'Lee Child'], f, CFG);
+    const out: any = await main(['has', 'Exit Strategy', '--for', 'maya'], f, CFG);
+    expect(out.books.map((b: any) => b.library)).toEqual(['Maya']);
+    const none: any = await main(['has', 'Exit Strategy', '--for', 'jordan', '--author', 'Lee Child'], f, CFG);
     expect(none).toMatchObject({ found: false, books: [] });
   });
 });

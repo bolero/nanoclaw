@@ -2,7 +2,7 @@ import { describe as group, expect, it } from 'bun:test';
 
 import { type Config, main, rank } from './shelfmark.ts';
 
-const CFG: Config = { url: 'https://getbooks.example', people: { bavya: 6, anika: 7, abhijeet: 8 } };
+const CFG: Config = { url: 'https://getbooks.example', people: { jordan: 6, maya: 7, alex: 8 } };
 
 const REL = (over: Record<string, any> = {}) => ({
   source: 'direct_download',
@@ -53,33 +53,33 @@ group('shelfmark', () => {
 
   it('queues the chosen release in the person’s own account', async () => {
     const { f, calls } = fake({ 'GET /releases': { releases: [REL({ source_id: 'other' }), REL()] }, 'POST /releases/download': { status: 'queued' } });
-    const out: any = await main(['download', 'direct_download', 'md5a', '--title', 'Fourth Wing', '--kind', 'ebook', '--for', 'Anika'], f, CFG);
+    const out: any = await main(['download', 'direct_download', 'md5a', '--title', 'Fourth Wing', '--kind', 'ebook', '--for', 'Maya'], f, CFG);
     const post = calls.find((c) => c.method === 'POST')!;
     expect(post.body).toMatchObject({ source: 'direct_download', source_id: 'md5a', on_behalf_of_user_id: 7, content_type: 'ebook' });
-    expect(out).toMatchObject({ done: true, for: 'anika' });
+    expect(out).toMatchObject({ done: true, for: 'maya' });
   });
 
   it('refuses someone without a Shelfmark account, and a release that is gone', async () => {
     const { f, calls } = fake({ 'GET /releases': { releases: [REL()] } });
-    await expect(main(['download', 'direct_download', 'md5a', '--title', 'X', '--kind', 'ebook', '--for', 'Aanya'], f, CFG)).rejects.toThrow(/no Shelfmark account/);
-    await expect(main(['download', 'direct_download', 'gone', '--title', 'X', '--kind', 'ebook', '--for', 'bavya'], f, CFG)).rejects.toThrow(/no longer listed/);
+    await expect(main(['download', 'direct_download', 'md5a', '--title', 'X', '--kind', 'ebook', '--for', 'Sam'], f, CFG)).rejects.toThrow(/no Shelfmark account/);
+    await expect(main(['download', 'direct_download', 'gone', '--title', 'X', '--kind', 'ebook', '--for', 'jordan'], f, CFG)).rejects.toThrow(/no longer listed/);
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
   it('summarises the queue, optionally for one person', async () => {
     const { f } = fake({
       'GET /status': {
-        downloading: { a: { title: 'Fourth Wing', username: 'anika', progress: 41.6, content_type: 'ebook' } },
-        error: { b: { title: 'Iron Flame', username: 'bavya', last_error_message: 'mirror timed out' } },
+        downloading: { a: { title: 'Fourth Wing', username: 'maya', progress: 41.6, content_type: 'ebook' } },
+        error: { b: { title: 'Iron Flame', username: 'jordan', last_error_message: 'mirror timed out' } },
         complete: {},
       },
     });
     const all: any = await main(['status'], f, CFG);
     expect(all.downloads).toEqual([
-      { title: 'Fourth Wing', for: 'anika', kind: 'ebook', state: 'downloading', progress: '42%', note: undefined },
-      { title: 'Iron Flame', for: 'bavya', kind: undefined, state: 'failed', progress: undefined, note: 'mirror timed out' },
+      { title: 'Fourth Wing', for: 'maya', kind: 'ebook', state: 'downloading', progress: '42%', note: undefined },
+      { title: 'Iron Flame', for: 'jordan', kind: undefined, state: 'failed', progress: undefined, note: 'mirror timed out' },
     ]);
-    const mine: any = await main(['status', '--for', 'Bavya'], f, CFG);
+    const mine: any = await main(['status', '--for', 'Jordan'], f, CFG);
     expect(mine.downloads.map((d: any) => d.title)).toEqual(['Iron Flame']);
   });
 
@@ -89,7 +89,7 @@ group('shelfmark', () => {
     const state = `${fs.mkdtempSync(`${os.tmpdir()}/smw-`)}/w.json`;
     const run = async (status: any) => main(['watch', '--state', state], fake({ 'GET /status': status }).f, CFG) as Promise<any>;
     // first run only records what is there
-    expect(await run({ downloading: { a: { title: 'Walk the Wire', username: 'abhijeet' } }, complete: { old: { title: 'Old' } } })).toEqual({
+    expect(await run({ downloading: { a: { title: 'Walk the Wire', username: 'alex' } }, complete: { old: { title: 'Old' } } })).toEqual({
       wakeAgent: false,
       data: { finished: [] },
     });
@@ -97,15 +97,15 @@ group('shelfmark', () => {
     expect((await run({ downloading: { a: { title: 'Walk the Wire' } }, complete: { old: { title: 'Old' } } })).wakeAgent).toBe(false);
     // a finished, b started and failed between checks, old stays quiet
     const out = await run({
-      complete: { a: { title: 'Walk the Wire', username: 'abhijeet', content_type: 'ebook' }, old: { title: 'Old' } },
-      error: { b: { title: 'Long Shadows', username: 'abhijeet', last_error_message: 'no mirror' } },
+      complete: { a: { title: 'Walk the Wire', username: 'alex', content_type: 'ebook' }, old: { title: 'Old' } },
+      error: { b: { title: 'Long Shadows', username: 'alex', last_error_message: 'no mirror' } },
     });
     expect(out).toEqual({
       wakeAgent: true,
       data: {
         finished: [
-          { title: 'Walk the Wire', for: 'abhijeet', kind: 'ebook', state: 'done', note: undefined },
-          { title: 'Long Shadows', for: 'abhijeet', kind: undefined, state: 'failed', note: 'no mirror' },
+          { title: 'Walk the Wire', for: 'alex', kind: 'ebook', state: 'done', note: undefined },
+          { title: 'Long Shadows', for: 'alex', kind: undefined, state: 'failed', note: 'no mirror' },
         ],
       },
     });

@@ -53,33 +53,33 @@ describe('table', () => {
   });
   it('keeps cards apart by last 4 and marks shared accounts', () => {
     const rows = new Map<string, Row>();
-    addExtract(rows, ex({ card: 'Freedom', last4: '1111' }), 'Bavya', 'chase.com', '2026-11-01');
-    addExtract(rows, ex({ card: 'Sapphire', last4: '2222' }), 'Bavya', 'chase.com', '2026-11-02');
-    addExtract(rows, ex({ card: 'Freedom', last4: '3333' }), 'Abhijeet', 'chase.com', '2026-11-03');
-    addExtract(rows, ex({ issuer: 'PG&E', card: '', kind: 'utility' }), 'Abhijeet', 'pge.com', '2026-11-04');
+    addExtract(rows, ex({ card: 'Freedom', last4: '1111' }), 'Jordan', 'chase.com', '2026-11-01');
+    addExtract(rows, ex({ card: 'Sapphire', last4: '2222' }), 'Jordan', 'chase.com', '2026-11-02');
+    addExtract(rows, ex({ card: 'Freedom', last4: '3333' }), 'Alex', 'chase.com', '2026-11-03');
+    addExtract(rows, ex({ issuer: 'PG&E', card: '', kind: 'utility' }), 'Alex', 'pge.com', '2026-11-04');
     addExtract(
       rows,
       ex({ issuer: 'Pacific Gas and Electric', card: '', kind: 'utility' }),
-      'Bavya',
+      'Jordan',
       'pge.com',
       '2026-11-05',
     );
     const titles = [...rows.values()].map((r) => r.title).sort();
     expect(titles).toEqual([
-      'Chase Freedom 1111 - Bavya',
-      'Chase Freedom 3333 - Abhijeet',
-      'Chase Sapphire 2222 - Bavya',
+      'Chase Freedom 1111 - Jordan',
+      'Chase Freedom 3333 - Alex',
+      'Chase Sapphire 2222 - Jordan',
       'PG&E - Home?',
     ]);
   });
   it('folds a mail without last 4 into the only matching card', () => {
     const rows = new Map<string, Row>();
-    addExtract(rows, ex({ card: 'Freedom', last4: '1111' }), 'Bavya', 'chase.com', '2026-11-01');
-    addExtract(rows, ex({ card: 'Freedom' }), 'Bavya', 'chase.com', '2026-11-09');
+    addExtract(rows, ex({ card: 'Freedom', last4: '1111' }), 'Jordan', 'chase.com', '2026-11-01');
+    addExtract(rows, ex({ card: 'Freedom' }), 'Jordan', 'chase.com', '2026-11-09');
     expect(rows.size).toBe(1);
     expect([...rows.values()][0]).toMatchObject({ mails: 2, last_seen: '2026-11-09' });
-    addExtract(rows, ex({ card: 'Freedom', last4: '2222' }), 'Bavya', 'chase.com', '2026-11-10');
-    addExtract(rows, ex({ card: 'Freedom' }), 'Bavya', 'chase.com', '2026-11-11');
+    addExtract(rows, ex({ card: 'Freedom', last4: '2222' }), 'Jordan', 'chase.com', '2026-11-10');
+    addExtract(rows, ex({ card: 'Freedom' }), 'Jordan', 'chase.com', '2026-11-11');
     expect(rows.size).toBe(3);
   });
   it('lists reminder candidates by issuer and last 4', () => {
@@ -91,31 +91,31 @@ describe('table', () => {
 
   it('merges a no-last-4 row into the single card, in any order, and folds US/U.S.', () => {
     const rows = new Map<string, Row>();
-    addExtract(rows, ex({ issuer: 'Xfinity' }), 'Abhijeet', 'xfinity.com', '2026-11-17');
-    addExtract(rows, ex({ issuer: 'Comcast', last4: '0337' }), 'Abhijeet', 'xfinity.com', '2026-11-06');
+    addExtract(rows, ex({ issuer: 'Xfinity' }), 'Alex', 'xfinity.com', '2026-11-17');
+    addExtract(rows, ex({ issuer: 'Comcast', last4: '0337' }), 'Alex', 'xfinity.com', '2026-11-06');
     addExtract(
       rows,
       ex({ issuer: 'U.S. Bank', card: 'checking', last4: '0485' }),
-      'Abhijeet',
+      'Alex',
       'usbank.com',
       '2026-09-26',
     );
     addExtract(
       rows,
       ex({ issuer: 'US Bank', card: 'checking', last4: '0485' }),
-      'Abhijeet',
+      'Alex',
       'usbank.com',
       '2026-11-28',
     );
     const list = consolidate(rows);
     expect(list.map((r) => [r.title, r.mails])).toEqual([
-      ['US Bank checking 0485 - Abhijeet', 2],
-      ['Xfinity 0337 - Abhijeet', 2],
+      ['US Bank checking 0485 - Alex', 2],
+      ['Xfinity 0337 - Alex', 2],
     ]);
   });
   it('splits the table into app-sized messages', () => {
     const rows = Array.from({ length: 60 }, (_, i) => ({
-      title: `Issuer Card ${1000 + i} - Abhijeet`,
+      title: `Issuer Card ${1000 + i} - Alex`,
       mails: 3,
       last_seen: '2026-11-01',
       reminder_candidates: ['Issuer payment'],

@@ -21,9 +21,9 @@ describe('findLink', () => {
     expect(findLink(r({ title: 'see https://c.example/p' }))).toBe('https://c.example/p');
   });
   it('skips private, tailnet and mail links', () => {
-    expect(findLink(r({ notes: 'http://100.117.135.121:3087' }))).toBeNull();
+    expect(findLink(r({ notes: 'http://100.64.0.10:3087' }))).toBeNull();
     expect(findLink(r({ notes: 'https://mail.google.com/mail/u/0/#inbox/1a' }))).toBeNull();
-    expect(findLink(r({ notes: 'https://links.bhlr.dev/x https://host.tailnet.ts.net/' }))).toBeNull();
+    expect(findLink(r({ notes: 'https://links.internal/x https://host.tailnet.ts.net/' }))).toBeNull();
     expect(findLink(r({ notes: 'Mind_Sweep.pdf <https://gettingthingsdone.com/a.pdf>' }))).toBe(
       'https://gettingthingsdone.com/a.pdf',
     );

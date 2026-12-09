@@ -22,7 +22,7 @@ group('followups', () => {
     let answer: any = { state: 'pending' };
     const check = () => answer;
     const run = (min: number, ...a: string[]) => main([...a, '--state', state, '--now', at(min)], check) as Promise<any>;
-    const { added } = await run(0, 'add', '--title', 'Dune (film) for Abhijeet', '--chat', 'app-bolero-family', '--for', 'Abhijeet', '--check', 'x');
+    const { added } = await run(0, 'add', '--title', 'Dune (film) for Alex', '--chat', 'app-bolero-family', '--for', 'Alex', '--check', 'x');
     expect(added).toMatchObject({ id: 1, status: 'open', checkedBy: 'script' });
     expect((await run(5, 'watch')).wakeAgent).toBe(false); // not due yet
     expect((await run(15, 'watch')).wakeAgent).toBe(false); // pending
@@ -39,7 +39,7 @@ group('followups', () => {
   it('without a check the agent is woken to look; later and done are respected', async () => {
     const state = tmp();
     const run = (min: number, ...a: string[]) => main([...a, '--state', state, '--now', at(min)]) as Promise<any>;
-    await run(0, 'add', '--title', 'Ask the school about the trip form', '--chat', 'app-bavya-family', '--every', '1h');
+    await run(0, 'add', '--title', 'Ask the school about the trip form', '--chat', 'app-jordan-family', '--every', '1h');
     const w = await run(60, 'watch');
     expect(w.data.items[0]).toMatchObject({ kind: 'check', checkedBy: 'you' });
     await run(61, 'later', '1', '--in', '3h');

@@ -123,7 +123,7 @@ export interface DashboardConfig {
    * JSON to `file` (relative to the project) for a static page to show.
    */
   display?: { handle: string; file: string };
-  /** Short display names for calendar ids on Today, e.g. {school: School, personal: Abhijeet}. */
+  /** Short display names for calendar ids on Today, e.g. {school: School, personal: Alex}. */
   calendar_labels?: Record<string, string>;
   /** Gatus base URL for service health on Ops. */
   gatus_url?: string;

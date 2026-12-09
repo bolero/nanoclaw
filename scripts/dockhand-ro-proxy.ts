@@ -5,20 +5,20 @@
  * token and only forwards GET/HEAD for the exact routes in dockhand-policy.ts.
  * Agents call http://host.docker.internal:<port>/api/... with no credential.
  *
- * Env: DOCKHAND_URL (default https://docker.bhlr.dev), DOCKHAND_TOKEN (required),
+ * Env: DOCKHAND_URL (required), DOCKHAND_TOKEN (required),
  *      PROXY_HOST (default 127.0.0.1), PROXY_PORT (default 8790)
  */
 import http from 'http';
 
 import { checkRequest } from './dockhand-policy.js';
 
-const BASE = (process.env.DOCKHAND_URL ?? 'https://docker.bhlr.dev').replace(/\/$/, '');
+const BASE = (process.env.DOCKHAND_URL ?? '').replace(/\/$/, '');
 const TOKEN = process.env.DOCKHAND_TOKEN ?? '';
 const HOST = process.env.PROXY_HOST ?? '127.0.0.1';
 const PORT = Number(process.env.PROXY_PORT ?? 8790);
 const PROXY_KEY = process.env.PROXY_KEY ?? ''; // when set, callers must send it as X-Proxy-Key
-if (!TOKEN) {
-  console.error('DOCKHAND_TOKEN is required');
+if (!BASE || !TOKEN) {
+  console.error('DOCKHAND_URL and DOCKHAND_TOKEN are required');
   process.exit(1);
 }
 

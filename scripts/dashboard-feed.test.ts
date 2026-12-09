@@ -119,9 +119,9 @@ describe('Today', () => {
       ],
       '2026-11-16',
       'America/Los_Angeles',
-      { busy: { titles: ['blocked time'], label: 'Abhijeet busy', before: '09:00', after: '15:00' } },
+      { busy: { titles: ['blocked time'], label: 'Alex busy', before: '09:00', after: '15:00' } },
     );
-    expect(days[0]!.busy).toBe('Abhijeet busy 7:30–9:15am, 4:00–5:30pm');
+    expect(days[0]!.busy).toBe('Alex busy 7:30–9:15am, 4:00–5:30pm');
     expect(days[0]!.events.map((e) => e.title)).toEqual(['Ballet']);
   });
 
@@ -602,15 +602,15 @@ describe('family sections on Today', () => {
           '2026-11-20': { dinner: 'Later' },
         },
         drives: [
-          { id: 'a', date: '2026-11-17', time: '16:00', title: 'Ballet', who: 'Aanya', drop: 'Bavya', pickup: null },
+          { id: 'a', date: '2026-11-17', time: '16:00', title: 'Ballet', who: 'Sam', drop: 'Jordan', pickup: null },
           {
             id: 'b',
             date: '2026-11-16',
             time: '17:30',
             title: 'Gymnastics',
-            who: 'Anika',
-            drop: 'Abhijeet',
-            pickup: 'Bavya',
+            who: 'Maya',
+            drop: 'Alex',
+            pickup: 'Jordan',
           },
           { id: 'c', date: '2026-11-25', title: 'Far away' },
         ],
@@ -627,10 +627,10 @@ describe('family sections on Today', () => {
       ['Tomorrow', 'Lunch: Pasta · Dinner: Tacos'],
     ]);
     expect(rows('drives').map((r) => [r.title, r.status])).toEqual([
-      ['Gymnastics (Anika)', 'ok'],
-      ['Ballet (Aanya)', 'warn'],
+      ['Gymnastics (Maya)', 'ok'],
+      ['Ballet (Sam)', 'warn'],
     ]);
-    expect(rows('drives')[1].detail).toBe('Tomorrow 16:00 · drop Bavya · pick up ?');
+    expect(rows('drives')[1].detail).toBe('Tomorrow 16:00 · drop Jordan · pick up ?');
     expect(collectFamilyPlan(file + '.missing', 'UTC')).toEqual([]);
   });
 
@@ -673,8 +673,8 @@ describe('collectExtraSections', () => {
       JSON.stringify({
         sections: [
           {
-            id: 'school anika',
-            title: 'School · Anika',
+            id: 'school maya',
+            title: 'School · Maya',
             summary: '1 missing',
             rows: [
               { title: 'Missing: Homework', detail: 'English · due 10/29', status: 'bad', time: '10/29' },
@@ -690,9 +690,9 @@ describe('collectExtraSections', () => {
     const s = collectExtraSections(file);
     expect(s).toHaveLength(2);
     expect(s[0]).toEqual({
-      id: 'x-school-anika',
+      id: 'x-school-maya',
       kind: 'rows',
-      title: 'School · Anika',
+      title: 'School · Maya',
       summary: '1 missing',
       rows: [
         { title: 'Missing: Homework', detail: 'English · due 10/29', status: 'bad', time: '10/29' },

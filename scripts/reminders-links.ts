@@ -46,7 +46,7 @@ export interface Reminder {
 
 const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
 const PRIVATE_HOST =
-  /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[)|\.(local|internal|lan|ts\.net|bhlr\.dev|bhlr\.xyz)$/i;
+  /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[)|\.(local|internal|lan|ts\.net)$/i;
 /** Links that point at private mail or accounts, not something to read later. */
 const SKIP_HOST =
   /^(mail\.google\.com|accounts\.google\.com|outlook\.live\.com|docs\.google\.com|drive\.google\.com)$/i;

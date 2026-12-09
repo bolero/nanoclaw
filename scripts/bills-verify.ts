@@ -11,7 +11,7 @@
  * tied to its account by the id the bootstrap created (data/bills/created.json) or, for renamed or
  * recurring copies, by a title seen on that id before (data/bills/titles.json).
  * Config ~/.config/nanoclaw/bills-verify.json:
- *   {"reminders_url": "...", "notify": "<handle>", "mailboxes": {"Abhijeet": "personal", "Bavya": "bavya"},
+ *   {"reminders_url": "...", "notify": "<handle>", "mailboxes": {"Alex": "personal", "Jordan": "jordan"},
  *    "grace_days": 4, "give_up_days": 14}
  * Bridge key ~/.config/nanoclaw/bills-bridge.key (writes only the Bills list). State data/bills/verify.json.
  */
