@@ -78,7 +78,7 @@ The channel keeps its own store in `data/app-channel/` (devices, pairing codes, 
 Hestia's records are one shared household set: every handle in `HESTIA_USERS` may read every record. With `HESTIA_RECORDS=1password` the host reads the vault named `HESTIA_OP_VAULT` (default `Household Records`) through `@1password/sdk`, using a read-only service-account token in `HESTIA_OP_TOKEN_FILE` (default `~/.config/hestia/op-token`, mode 600). Nothing is installed on the machine beyond NanoClaw's npm dependencies; the host needs outbound HTTPS to 1Password.
 
 - Fields offered: every non-empty field and the notes, except one-time codes, SSH keys and login passwords. A duplicate label gets its section name.
-- Expiry: a Date or month/year field whose label contains "expir" (Passport and Driver License items have one).
+- Expiry: a Date or month/year field whose label contains "expir" (Passport and Driver License items have one). The SDK returns the built-in ones as Unsupported with no value; those are read through their secret reference (`op://vault/item/expiry_date`).
 - The list (labels and dates only) is reused for 5 minutes; a value is fetched fresh for each read and never cached.
 
 ## Quiet hours (install-wide)

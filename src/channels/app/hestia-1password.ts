@@ -11,13 +11,15 @@ import { createClient, ItemFieldType, type Client, type Item, type ItemField } f
 
 import type { RecordInfo, RecordStore } from './hestia-records.js';
 
+type OpClient = Pick<Client, 'vaults' | 'items' | 'secrets'>;
+
 export interface OnePasswordOptions {
   tokenFile: string;
   vault: string;
   /** How long the record list (labels only) is reused. */
   cacheMs?: number;
   /** For tests. */
-  client?: () => Promise<Pick<Client, 'vaults' | 'items'>>;
+  client?: () => Promise<OpClient>;
 }
 
 const NEVER = new Set<ItemFieldType>([ItemFieldType.Totp, ItemFieldType.SshKey, ItemFieldType.Unsupported]);
@@ -68,9 +70,25 @@ export function itemExpiry(item: Item): string | undefined {
   return undefined;
 }
 
+/**
+ * The SDK returns some built-in fields (a Passport's expiry date) as Unsupported with no value, but a
+ * secret reference still resolves them. Fill in the expiry-like ones as dates.
+ */
+async function withExpiry(op: OpClient, vaultId: string, item: Item): Promise<Item> {
+  const fields = await Promise.all(
+    item.fields.map(async (f) => {
+      if (f.fieldType !== ItemFieldType.Unsupported || f.value || !/expir/i.test(`${f.id} ${f.title}`)) return f;
+      if (!/^[A-Za-z0-9_-]+$/.test(f.id)) return f;
+      const value = await op.secrets.resolve(`op://${vaultId}/${item.id}/${f.id}`).catch(() => '');
+      return toDay(value) ? { ...f, fieldType: ItemFieldType.Date, value } : f;
+    }),
+  );
+  return { ...item, fields };
+}
+
 export function onePasswordRecords(options: OnePasswordOptions): RecordStore {
   const cacheMs = options.cacheMs ?? 5 * 60_000;
-  let client: Promise<Pick<Client, 'vaults' | 'items'>> | null = null;
+  let client: Promise<OpClient> | null = null;
   let vaultId: string | null = null;
   let cached: { at: number; records: RecordInfo[] } | null = null;
 
@@ -112,8 +130,8 @@ export function onePasswordRecords(options: OnePasswordOptions): RecordStore {
         : null;
       const records: RecordInfo[] = [];
       for (const r of all?.individualResponses ?? []) {
-        const item = r.content;
-        if (!item) continue;
+        if (!r.content) continue;
+        const item = await withExpiry(op, id, r.content);
         const expires = itemExpiry(item);
         records.push({
           id: item.id,
@@ -128,7 +146,8 @@ export function onePasswordRecords(options: OnePasswordOptions): RecordStore {
     },
     async read(recordId, field) {
       const op = await connect();
-      const value = itemFields(await op.items.get(await vault(), recordId)).get(field);
+      const id = await vault();
+      const value = itemFields(await withExpiry(op, id, await op.items.get(id, recordId))).get(field);
       if (value === undefined) throw new Error('no such field');
       return value;
     },

@@ -79,6 +79,38 @@ describe('hestia 1password', () => {
     expect(gets).toBe(2);
   });
 
+  it('fills in an expiry the SDK reports as Unsupported through its secret reference', async () => {
+    const legacy = {
+      ...passport,
+      fields: [field('number', 'number', 'P123'), field('expiry_date', 'expiry date', '', ItemFieldType.Unsupported)],
+    } as unknown as Item;
+    const refs: string[] = [];
+    const store = onePasswordRecords({
+      tokenFile: '/nonexistent',
+      vault: 'Household Records',
+      client: async () =>
+        ({
+          vaults: { list: async () => [{ id: 'v1', title: 'Household Records' }] },
+          items: {
+            list: async () => [{ id: 'i1' }],
+            getAll: async () => ({ individualResponses: [{ content: legacy }] }),
+            get: async () => legacy,
+          },
+          secrets: {
+            resolve: async (ref: string) => {
+              refs.push(ref);
+              return '2030-02-03';
+            },
+          },
+        }) as never,
+    });
+    expect(await store.list()).toEqual([
+      { id: 'i1', title: 'Passport (Alex)', fields: ['number', 'expiry date'], expires: '2030-02-03' },
+    ]);
+    expect(refs).toEqual(['op://v1/i1/expiry_date']);
+    expect(await store.read('i1', 'expiry date')).toBe('2030-02-03');
+  });
+
   it('fails when the vault is not shared with the service account', async () => {
     const store = onePasswordRecords({
       tokenFile: '/nonexistent',
