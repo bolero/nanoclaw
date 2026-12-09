@@ -144,6 +144,10 @@ const opsApprovalTimestamps = new Map<string, number[]>();
 export function isOwnerOnlyAction(action: string, payload?: Record<string, unknown> | null): boolean {
   if (action.startsWith('cli:ops:') || action.startsWith('ops:')) return true;
   if (payload && payload.resource === 'ops') return true;
+  if (action === 'cli_command' && payload) {
+    const frame = payload.frame as { command?: unknown } | undefined;
+    if (typeof frame?.command === 'string' && /^ops([ -]|$)/.test(frame.command.trim())) return true;
+  }
   return false;
 }
 

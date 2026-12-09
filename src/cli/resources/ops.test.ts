@@ -87,6 +87,9 @@ describe('ops redeploy-stack', () => {
     ).rejects.toThrow(/protected/);
     expect(parseComposePath('ubuntu-01/demo/docker-compose.yml')).toBe('ubuntu-01/demo/docker-compose.yml');
     expect(() => parseComposePath('../evil/compose.yaml')).toThrow(/--compose-path/);
+    expect(() => parseComposePath('vps-01/caddy/docker-compose.yml')).toThrow(/protected/);
+    expect(() => parseComposePath('ubuntu-01/dockhand/docker-compose.yml')).toThrow(/protected/);
+    expect(() => parseComposePath('ubuntu-01/argus/docker-compose.yml')).toThrow(/protected/);
   });
 
   it('refuses a stack whose name could carry markup', async () => {

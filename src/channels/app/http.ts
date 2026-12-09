@@ -242,7 +242,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     const sharedIds = shared.idsFor(handle);
     const allowConversation = (conversationId: string): boolean =>
       topics.allowsConversation(device.apnsTopic, conversationId, (t) =>
-        deps.store.hasActiveDeviceWithTopic(handle, t),
+        deps.store.hasActivePushDeviceWithTopic(handle, t),
       );
     /** A message in one of this user's conversations allowed for this device's app scope. */
     const canSeeMessage = (m: AppMessage) =>

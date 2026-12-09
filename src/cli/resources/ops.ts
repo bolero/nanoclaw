@@ -64,6 +64,13 @@ export function parseComposePath(value: unknown): string {
   if (!/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*\/(docker-compose\.ya?ml|compose\.ya?ml)$/i.test(p)) {
     throw new Error('--compose-path must be "<host>/<service>/docker-compose.yml" or "compose.yaml"');
   }
+  const [hostDir, serviceDir] = p.split('/');
+  if (hostDir?.toLowerCase() === 'vps-01' || hostDir?.toLowerCase() === 'nanoclaw-vm') {
+    throw new Error(`Compose path "${p}" targets a protected host directory and cannot be registered.`);
+  }
+  if (serviceDir && isBlockedStackName(serviceDir)) {
+    throw new Error(`Compose path "${p}" targets protected stack "${serviceDir}" and cannot be registered.`);
+  }
   return p;
 }
 
