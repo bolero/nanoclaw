@@ -15,6 +15,9 @@ import {
   updatePackages,
   findOrder,
   inferStatus,
+  isFoodDelivery,
+  mailStatus,
+  presumedStatus,
   isSchoolSender,
   loadSchoolConfig,
   newSchoolItems,
@@ -165,6 +168,62 @@ describe('mail-review-local model contract', () => {
     expect(inferStatus('Luggage delivered today to San Jose')).toBe('delivered');
     expect(inferStatus('is out for delivery via Ontrac')).toBe('out_for_delivery');
     expect(inferStatus('Arriving Thursday')).toBe('shipped');
+    expect(inferStatus('Your package will be delivered tomorrow')).toBe('shipped');
+    expect(inferStatus('Delivered by Friday, Dec 12')).toBe('shipped');
+    expect(inferStatus('Your package was delivered by FedEx')).toBe('delivered');
+  });
+
+  it('prefers a clear subject over the model and never moves a package backwards', () => {
+    expect(mailStatus('Delivered: Oral Care', 'shipped', 'Amazon shipped Oral Care')).toBe('delivered');
+    expect(mailStatus('Your Amazon order', 'shipped', 'x')).toBe('shipped');
+    const base: PackageEntry = {
+      messageId: 'a',
+      from: 'Amazon',
+      tracking: 'TBA9',
+      summary: 's',
+      seenAt: NOW.toISOString(),
+    };
+    let list = updatePackages([], { ...base, status: 'delivered' }, NOW);
+    list = updatePackages(list, { ...base, messageId: 'b', status: 'shipped' }, NOW);
+    expect(list[0].status).toBe('delivered');
+  });
+
+  it('presumes delivery once the ETA has passed or a shipment goes quiet', () => {
+    const day = (n: number) => new Date(NOW.getTime() + n * 86400000);
+    const p: PackageEntry = {
+      messageId: 'a',
+      from: 'Target',
+      status: 'shipped',
+      summary: 's',
+      seenAt: day(-5).toISOString(),
+    };
+    expect(presumedStatus({ ...p, eta: day(-3).toISOString().slice(0, 10) }, NOW)).toBe('delivered');
+    expect(presumedStatus({ ...p, eta: day(1).toISOString().slice(0, 10) }, NOW)).toBe('shipped');
+    expect(presumedStatus({ ...p, status: 'out_for_delivery', seenAt: day(-1.5).toISOString() }, NOW)).toBe(
+      'delivered',
+    );
+    expect(presumedStatus({ ...p, seenAt: day(-8).toISOString() }, NOW)).toBe('delivered');
+    expect(presumedStatus(p, NOW)).toBe('shipped');
+    // Past-ETA shipments drop off Today instead of lingering as "Shipped".
+    expect(updatePackages([{ ...p, tracking: 'T1', eta: day(-4).toISOString().slice(0, 10) }], null, NOW)).toHaveLength(
+      0,
+    );
+  });
+
+  it('never tracks food delivery', () => {
+    expect(isFoodDelivery('DoorDash', 'no-reply@doordash.com')).toBe(true);
+    expect(isFoodDelivery('Uber Eats')).toBe(true);
+    expect(isFoodDelivery('Uber Receipts', 'noreply@uber.com')).toBe(true);
+    expect(isFoodDelivery('Grubhub', 'orders@eat.grubhub.com')).toBe(true);
+    expect(isFoodDelivery('Amazon.com', 'shipment-tracking@amazon.com')).toBe(false);
+    const p: PackageEntry = {
+      messageId: 'a',
+      from: 'DoorDash',
+      status: 'out_for_delivery',
+      summary: 's',
+      seenAt: NOW.toISOString(),
+    };
+    expect(updatePackages([p], null, NOW)).toHaveLength(0);
   });
 });
 

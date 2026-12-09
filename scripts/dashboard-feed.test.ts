@@ -657,7 +657,7 @@ describe('family sections on Today', () => {
       fetchFn,
     );
     expect(s.kind === 'rows' && s.rows).toEqual([
-      { title: 'TJ · 2', detail: 'Milk, Eggs', status: 'info', url: 'x-apple-reminderkit://' },
+      { id: 'TJ', title: 'TJ', detail: 'Milk, Eggs', time: '2', status: 'info', url: 'x-apple-reminderkit://' },
     ]);
     expect(s.kind === 'rows' && s.summary).toBe('2 items');
   });

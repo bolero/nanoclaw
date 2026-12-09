@@ -34,6 +34,8 @@ const CAL = 'https://www.googleapis.com/calendar/v3';
 export type RowStatus = 'ok' | 'warn' | 'bad' | 'info';
 
 export interface Row {
+  /** Stable key the app acts on (a shopping row's id is its Reminders list name). */
+  id?: string;
   title: string;
   detail?: string;
   status?: RowStatus;
@@ -1038,8 +1040,10 @@ export async function collectShopping(
       total += items.length;
       if (items.length)
         rows.push({
-          title: `${l.name} · ${items.length}`,
+          id: l.name,
+          title: l.name,
           detail: items.slice(0, 6).join(', ') + (items.length > 6 ? ', …' : ''),
+          time: String(items.length),
           status: 'info',
           url: 'x-apple-reminderkit://',
         });
@@ -1253,7 +1257,7 @@ export async function buildDashboard(opts: {
     });
   }
   const mailReview = opts.mailReviewDir ? collectMailReview(opts.mailReviewDir, opts.now) : null;
-  const extraOps = await collectExtraOpsSections(loadOpsSources(d.ops_sources_file), d.gatus_url, opts.fetch);
+  const extraOps = await collectExtraOpsSections(loadOpsSources(d.ops_sources_file), d.gatus_url, opts.fetchFn);
   const prev = (board: Board, id: string) =>
     opts.previous?.boards
       .find((b) => b.id === board.id && b.audience.join(',') === board.audience.join(','))
