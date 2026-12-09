@@ -40,6 +40,29 @@ ncl app avatar --agent family --file family.png --color '#f59e0b'
 
 The person is NanoClaw user `app:<handle>`. `connect` adds them as a member of the agent group; owner/admin roles are granted as usual (`ncl roles grant`). Conversation ids are platform ids: `app:<handle>` (Home) and `app:<handle>:<agentFolder>`. Agents see them as destinations named `app-<handle>-home` / `app-<handle>-<agent>`; the resident `app-formatting` container skill tells them that origin means full Markdown is fine.
 
+## Shared chats, several apps, ops approvals
+
+```
+APP_SHARED_CONVERSATIONS=app:family=alex,jordan   # one chat several users see; `;` separates several
+APP_APNS_TOPICS=com.example.ops:ops               # `<bundle id>:<agent folder>` for a dedicated app
+APP_APPROVAL_AGENT_CHATS=ops                      # agent folders whose approval cards go to that agent's own chat
+OPS_APPROVAL_MAX_PER_HOUR=5                       # owner-only (ops) approval requests per agent group per hour
+```
+
+- **Shared chat:** `ncl app share --name family --agent family --users alex,jordan` creates and wires it. Messages are stored once; every member lists, reads, posts, syncs, streams, answers cards and opens files in it and gets pushes for the others' messages; anyone else gets 404. Archiving a message archives it for every member.
+- **Asker stamp:** in a shared chat the text no longer says who asked, so the host stamps `askedBy` on agent-to-agent messages (the one user whose chat messages the sending agent was handling; null for scheduled runs or when two people's messages were in play). Receivers see it as `asked_by`. A personal assistant can use it to answer another agent's lookup only for its own person.
+- **Dedicated apps:** a device registers its APNs topic (its bundle id) at pairing or with `PUT /devices/me/push`. A device on a dedicated topic sees only `app:<handle>:<folder>` for its folder; the main app hides that folder once the person has an active, push-registered device on the dedicated topic.
+- **Ops approvals:** actions starting `ops:` or `cli:ops:` (or with `resource: ops`) go to owners only, never to admins, and are rate limited.
+
+### Server-side device checks
+
+Face ID in the app is a convenience; the server decides on the device token alone, so it also checks which app the device belongs to:
+
+- `/hestia/*` answers only devices registered on the main app's topic (`APP_APNS_TOPIC`): never a dedicated app, and never a token that never registered with an app (old simulators, scripts).
+- An owner-only approval card cannot be answered from a device with no app topic (403).
+
+Revoke devices you no longer use: `ncl app devices`, then `ncl app revoke --id <device id>`.
+
 ## API
 
 All routes are under `/v1`; everything except `health` and `pair` needs `Authorization: Bearer <token>`.
@@ -47,14 +70,14 @@ All routes are under `/v1`; everything except `health` and `pair` needs `Authori
 | Route | Purpose |
 |---|---|
 | `GET /health` | liveness |
-| `POST /pair` `{code, deviceName}` | → `{token, deviceId, user}`; the token is shown once and stored hashed |
+| `POST /pair` `{code, deviceName, topic?}` | → `{token, deviceId, user}`; the token is shown once and stored hashed |
 | `GET /me` | user and device |
 | `GET /conversations` | the caller's conversations, their agents (name, colour, avatar URL) and last message |
 | `GET /conversations/:id/messages?before=<iso>&limit=` | page of one conversation, newest first |
 | `POST /conversations/:id/messages` `{text, clientId?, attachments?: [{name, mimeType, data}]}` | send; base64 attachments, 30 MB body cap; `clientId` makes retries idempotent |
 | `GET /feed?before=&limit=` | `{needsYou, messages}`: open cards plus agent messages across all conversations |
 | `GET /sync?after=<rev>&limit=` | every message created or changed after `rev`, for the offline cache |
-| `POST /actions` `{messageId, value}` | answer a card (approval or agent question) |
+| `POST /actions` `{messageId, value}` | answer a card (approval or agent question); 403 for an owner-only card from a device with no app topic |
 | `POST /items` `{messageId, itemId, action, arg?}` | press a per-item button (`done`, `snooze` with `1d`/`3d`/`1w`, `next`, `drop`, `stop`, `add`, `dismiss`); 409 if already handled |
 | `POST /archive` `{messageId \| messageIds[], archived}` | archive a message from Home (or `archived: false` to bring it back); a suggestion is archived automatically once all its items are handled |
 | `POST /feedback` `{messageId, value}` | mark an agent message `useful`, `not_useful` or `clear`; recorded only, the agent is not woken |
@@ -62,8 +85,8 @@ All routes are under `/v1`; everything except `health` and `pair` needs `Authori
 | `GET /files/:id` | attachment bytes |
 | `GET /agents/:folder/avatar` | avatar image |
 | `GET /dashboard` | `{generatedAt, timezone, boards}`: boards from the collector file (`APP_DASHBOARD_FILE`, default `data/app-channel/dashboard.json`) whose `audience` lists the caller's handle; 404 when there is none |
-| `PUT /devices/me/push` `{apnsToken, environment}` | register for push; `environment` is `development` (direct installs) or `production` (TestFlight) |
-| `GET /hestia/records` | Private tab: every household record's `{id, title, fields, expires?}` (labels only, no values); Hestia users only, `no-store` |
+| `PUT /devices/me/push` `{apnsToken, environment, topic?}` | register for push; `environment` is `development` (direct installs) or `production` (TestFlight) |
+| `GET /hestia/records` | Private tab: every household record's `{id, title, fields, expires?}` (labels only, no values); Hestia users on the main app only, `no-store` |
 | `GET /hestia/expiring?days=60` | records expiring within `days` (1–366), soonest first: `{id, title, expires}` |
 | `POST /hestia/reveal` `{record, field}` | one value, audited (who, record, field; never the value); `no-store`. Errors: 403 not a Hestia user, 404 no such field, 409 records not connected, 503 records unreachable |
 

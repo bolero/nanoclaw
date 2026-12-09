@@ -3,15 +3,16 @@
 Installation-specific setup for this fork. Kept in `homelab/` so it stays out of upstream diffs.
 Plan doc: "Proactive Agent Plan — NanoClaw on Homelab" (Claude Docs).
 
-## Current state (Mac mini, trial period)
+## Current state (production since 2026-11-22)
 
-- NanoClaw v2 from `nanocoai/nanoclaw` (remote `upstream`), fork at `bolero/nanoclaw`.
-- Runtime: Docker Desktop. Gateway: OneCLI (`NANOCLAW_GATEWAY_PROVIDER=onecli`).
+- NanoClaw v2 from `nanocoai/nanoclaw` (remote `upstream`), fork at `bolero/nanoclaw`; upstream merged regularly.
+- Host: Ubuntu VM on Proxmox, Docker Engine, agent images built locally (no hardened image). Gateway: OneCLI (`NANOCLAW_GATEWAY_PROVIDER=onecli`).
 - Claude: subscription via `claude setup-token`, stored in OneCLI (`authMode: oauth`). No API key.
-- Channel: the Bono app (`app`), agent `bono` (provider `claude`). Telegram was removed 2026-12-02 (`.claude/skills/add-telegram` re-adds it).
-- Host service: launchd `com.nanoclaw-v2-<slug>` (created by `nanoclaw.sh`).
+- Channel: the Bono app (`app`) only, several agents (personal assistants, family, ops, local-model). Telegram was removed 2026-12-02 (`.claude/skills/add-telegram` re-adds it).
+- Host service: systemd user unit `nanoclaw-v2-<slug>` (created by `nanoclaw.sh`). Sidecars and timers are systemd user units too (`homelab/systemd/`); the launchd templates in `homelab/launchd/` are from the Mac mini trial.
+- Deploy: `git pull` → `pnpm run build` → `pnpm exec tsx scripts/upgrade-state.ts set` → `bash setup/lib/restart.sh`.
 
-## Verified
+## Verified (Mac mini trial, 2026-11)
 
 | Test | Result |
 |---|---|
@@ -46,7 +47,7 @@ chmod 600 ~/.config/nanoclaw/gatus-webhook.env
 
 Run by hand to test: `homelab/run-gatus-webhook.sh`.
 
-Run as a service (macOS launchd):
+Run as a service: on the VM a systemd user unit running `homelab/run-gatus-webhook.sh`; on macOS launchd:
 
 ```bash
 sed -e "s|__REPO__|$PWD|g" -e "s|__HOME__|$HOME|g" \
@@ -121,7 +122,9 @@ Give the mount only to a test group, never the group that reads outside messages
   `bridge-policy.ts add-script-key links`; Karakeep API key per person in a 0600 file. `--dry-run` changes nothing.
 - **Local mail review** (`scripts/mail-review-local.ts`, timer every 15 min): classifies new mail with a local model
   (Ollama), one mailbox at a time under a lock. Profiles in `~/.config/nanoclaw/mail-review.json` (one per person:
-  handle, Gmail account, optional own task bridges); state in `data/mail-review/<handle>/`.
+  handle, Gmail account, optional own task bridges); state in `data/mail-review/<handle>/`. Point
+  `MAIL_REVIEW_OLLAMA` at the model host's IP: recent Ollama releases answer 403 to any Host header that is not an IP
+  or localhost (a proxy in front can instead rewrite Host to `localhost:11434`).
 - **Shared app chat** (`ncl app share --name family --agent family --users bolero,jordan` + `.env`
   `APP_SHARED_CONVERSATIONS=app:family=bolero,jordan`): one Family chat both parents see, answered by the family agent
   (wire it with an `@pip` engage pattern and `accumulate`). Members list, read, post, sync and stream it and get
@@ -132,7 +135,14 @@ Give the mount only to a test group, never the group that reads outside messages
   `[lookup]` only when `asked_by` is their own person, so a shared chat can use the asker's own mail without leaking it.
 - **`household` MCP** (relay-server on ubuntu-01, `https://relay.example.com/mcp`): Spaces (Markdown brief + change
   log), kid classes, the Driver Matrix, the Family Handbook and store-routed shopping. Per-agent `X-Caller-Key` from
-  OneCLI (host `relay.example.com`, path `/mcp`); relay-server keeps only the hashes.
+  OneCLI (host `relay.example.com`, path `/mcp`); relay-server keeps only the hashes. relay-server also serves the
+  app's feature screens the app channel lacks (`/v1/spaces`, `shopping`, `handbook`, `watchers`, `driver-matrix`,
+  `classes`, `mutations`, `ledger`, `usage`, `integrations`): a reverse proxy sends those paths to it and everything
+  else to the app channel. It checks each phone's token against the app channel's `GET /v1/me` (`NANOCLAW_URL`), so
+  pairing and revocation happen only here.
+- **Long-running sidecars** (`nanoclaw-google-broker`, `nanoclaw-gatus-webhook`, `nanoclaw-dockhand-ro-proxy`): each
+  unit has a drop-in `restart-with-host.conf` with `PartOf=<host unit>`, so `bash setup/lib/restart.sh` restarts them
+  too and a deploy never leaves old code running. Add the same drop-in to any new long-running sidecar.
 
 ## Rules for this install
 
@@ -141,17 +151,7 @@ Give the mount only to a test group, never the group that reads outside messages
 - Test new providers on a separate group, not the main chat.
 - Don't mount the Docker socket into agent containers.
 
-## Migrating to a VM on Proxmox (after the trial)
+## Moved to a VM (done)
 
-Carries over: this repo (clone the fork), the Telegram bot token, the design and findings.
-Redo on the VM:
-
-1. Stop NanoClaw here first (only one machine may poll the Telegram bot): `launchctl bootout gui/$(id -u)/com.nanoclaw-v2-<slug>`.
-2. VM: Debian/Ubuntu, about 4 vCPU, 8 GB RAM, 60 GB disk. Install Tailscale with a tag; install Docker Engine.
-3. `git clone https://github.com/bolero/nanoclaw.git && cd nanoclaw && bash nanoclaw.sh`. Answer No to the
-   hardened image and the perks dashboard. Pick the Claude subscription (`setup-token`) and Telegram.
-4. Re-pair Telegram and re-approve the `cli:local` sender (approvals live in `data/v2.db`).
-5. Recreate the webhook env file and run the sidecar as a systemd unit; update the Gatus alert URL to the VM's Tailscale IP.
-6. Tailscale ACLs: VPS (Gatus) → VM:8787; VM → Aperture; VM → Mac mini (browser worker, local models).
-7. Optional: copy `data/` and `groups/` to keep the agent's memory (starting fresh is fine).
-8. Snapshot the VM once it works.
+The host moved from the Mac mini to a Proxmox VM on 2026-11-13; Telegram was removed on 2026-12-02 (the app is
+the only chat channel). Install-specific steps live in the owner's private runbook, not here.
