@@ -297,13 +297,65 @@ export function findOrder(text: string): string | undefined {
 
 /** The local model often leaves package_status out; read it from the subject and summary instead. */
 export function inferStatus(text: string): PackageEntry['status'] {
-  const t = text.toLowerCase();
+  // "Will be delivered Tuesday" / "delivered by" is a promise, not a delivery.
+  const t = text
+    .toLowerCase()
+    .replace(/\b(will be|to be|should be|being|get it|expected to be|scheduled to be) delivered\b/g, 'arriving')
+    .replace(/(?<!\b(?:was|were|been|has|have) )\bdelivered (by|between|before|tomorrow)\b/g, 'arriving $1');
   if (/\b(delivered|was delivered|marked as completed|order completed|picked up)\b/.test(t)) return 'delivered';
   if (/out for delivery/.test(t)) return 'out_for_delivery';
   if (/\b(delay(ed)?|exception|running late|unable to deliver)\b/.test(t)) return 'delayed';
   if (/\b(shipped|on (the|its) way|in transit|dispatched|arriving|shipment)\b/.test(t)) return 'shipped';
   if (/\b(order (confirmed|placed|received)|confirmed|thanks for your order|ordered)\b/.test(t)) return 'ordered';
   return undefined;
+}
+
+/** Food delivery (DoorDash, Uber Eats, Grubhub) is not a package: never tracked. */
+const FOOD_DELIVERY = /door\s*dash|uber\s*eats|grub\s*hub|@(?:[\w.-]+\.)?(?:doordash|grubhub)\.com|@uber\.com/i;
+export function isFoodDelivery(...text: Array<string | undefined>): boolean {
+  return FOOD_DELIVERY.test(text.filter(Boolean).join('\n'));
+}
+
+/** How far along a shipment is. An update never moves a package backwards (mail can arrive out of order). */
+const STAGE: Record<NonNullable<PackageEntry['status']>, number> = {
+  ordered: 0,
+  shipped: 1,
+  delayed: 1,
+  out_for_delivery: 2,
+  delivered: 3,
+};
+function laterStatus(old: PackageEntry['status'], add: PackageEntry['status']): PackageEntry['status'] {
+  if (!old) return add;
+  if (!add) return old;
+  return STAGE[add] >= STAGE[old] ? add : old;
+}
+
+/**
+ * Status for one mail. The subject line is the most reliable signal ("Delivered: ..."), so a clear
+ * subject wins over the model, which often calls a delivery notice "shipped"; then the model, then the summary.
+ */
+export function mailStatus(
+  subject: string,
+  modelStatus: PackageEntry['status'],
+  summary: string,
+): PackageEntry['status'] {
+  return inferStatus(subject) ?? modelStatus ?? inferStatus(summary);
+}
+
+const DAY = 86400000;
+/**
+ * Many carriers never send a "delivered" mail, so a package left "shipped" would sit on Today for
+ * 10 days. Treat it as delivered once its ETA is 2+ days past, "out for delivery" was a day ago,
+ * or a shipment with no ETA has had no news for 7 days.
+ */
+export function presumedStatus(p: PackageEntry, now: Date): PackageEntry['status'] {
+  if (p.status === 'delivered' || p.status === 'delayed') return p.status;
+  const quiet = (now.getTime() - Date.parse(p.seenAt)) / DAY;
+  if (p.eta && /^\d{4}-\d{2}-\d{2}$/.test(p.eta) && now.getTime() - Date.parse(`${p.eta}T23:59:59`) >= 2 * DAY)
+    return 'delivered';
+  if (p.status === 'out_for_delivery' && quiet >= 1) return 'delivered';
+  if (p.status === 'shipped' && !p.eta && quiet >= 7) return 'delivered';
+  return p.status;
 }
 
 const VAGUE_ITEM = /^(not specified|unknown|n\/a|none|package|item|items|your order)$/i;
@@ -360,7 +412,7 @@ function merge(old: PackageEntry, add: PackageEntry): PackageEntry {
     tracking: add.tracking ?? old.tracking,
     order: add.order ?? old.order,
     eta: add.eta ?? old.eta,
-    status: add.status ?? old.status,
+    status: laterStatus(old.status, add.status),
   };
 }
 
@@ -382,6 +434,7 @@ export function normalizePackage(p: PackageEntry): PackageEntry {
  */
 export function updatePackages(list: PackageEntry[], add: PackageEntry | null, now: Date): PackageEntry[] {
   const all = [...list, ...(add ? [add] : [])]
+    .filter((p) => !isFoodDelivery(p.from, p.summary))
     .map(normalizePackage)
     .sort((a, b) => Date.parse(a.seenAt) - Date.parse(b.seenAt));
   let out: PackageEntry[] = [];
@@ -390,7 +443,14 @@ export function updatePackages(list: PackageEntry[], add: PackageEntry | null, n
     if (i >= 0) out[i] = merge(out[i], p);
     else out.push(p);
   }
-  const age = (p: PackageEntry) => (now.getTime() - Date.parse(p.seenAt)) / 86400000;
+  out = out.map((p) => {
+    const status = presumedStatus(p, now);
+    // A presumed delivery is dated at the ETA (or the last update), so it leaves Today soon after.
+    if (status === p.status) return p;
+    const at = p.eta && Date.parse(`${p.eta}T23:59:59`) > Date.parse(p.seenAt) ? `${p.eta}T23:59:59.000Z` : p.seenAt;
+    return { ...p, status, seenAt: at };
+  });
+  const age = (p: PackageEntry) => (now.getTime() - Date.parse(p.seenAt)) / DAY;
   out = out.filter((p) => (p.status === 'delivered' ? age(p) < 2 : age(p) < 10));
   const rank = (p: PackageEntry) => (p.status === 'delivered' ? 1 : 0);
   return out.sort((a, b) => rank(a) - rank(b) || (a.eta ?? '9999').localeCompare(b.eta ?? '9999'));
@@ -597,6 +657,8 @@ export async function runOnce(
         if (!opts.dryRun) await deps.notify(text);
         rec.school = 'posted';
       }
+    } else if (review.category === 'package' && isFoodDelivery(mail.from, mail.address, mail.subject)) {
+      rec.category = 'ignore';
     } else if (review.category === 'package') {
       packages = updatePackages(
         packages,
@@ -608,7 +670,7 @@ export async function runOnce(
           tracking: review.tracking,
           order: findOrder(`${mail.subject}\n${review.summary}\n${clean}`),
           eta: review.eta,
-          status: review.package_status ?? inferStatus(`${mail.subject}\n${review.summary}`),
+          status: mailStatus(mail.subject, review.package_status, review.summary),
           summary: review.summary,
           seenAt: now.toISOString(),
         },
