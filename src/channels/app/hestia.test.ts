@@ -10,7 +10,7 @@ import type { ChannelAdapter, ChannelSetup } from '../adapter.js';
 import { createAppAdapter } from '../app.js';
 import { setAppStoreForTests } from './instance.js';
 import { HESTIA_PRIVATE_TTL_MS, HESTIA_TEXT, hestiaReply, readHestiaConfig, type HestiaConfig } from './hestia.js';
-import { demoRecords, mayRead } from './hestia-records.js';
+import { demoRecords } from './hestia-records.js';
 import { AppStore } from './store.js';
 import { lookup } from '../../cli/registry.js';
 import { allocateFreePort } from '../../test-utils/free-port.js';
@@ -52,7 +52,6 @@ const config = () => ({
   users: ['alex'],
   ollamaUrl,
   model: 'm',
-  children: [] as string[],
   records: null as HestiaConfig['records'],
   auditFile,
 });
@@ -136,15 +135,11 @@ describe('hestia records', () => {
     expect((await hestiaReply(demo(), 'alex', 'x', false)).private).toBe(true);
   });
 
-  it("never offers, lists or reads another person's record, even if the model picks it", async () => {
-    respond = pick('lookup', 'demo-other', 'number');
-    expect((await hestiaReply(demo(), 'alex', 'x', false)).text).toBe(HESTIA_TEXT.noRecord);
+  it('offers every household record to every Hestia user', async () => {
     respond = pick('list', 'none', 'none');
-    expect((await hestiaReply(demo(), 'alex', 'x', false)).text).not.toContain('someone else');
-    expect(JSON.stringify(seen)).not.toContain('demo-other');
-    const record = { id: 'r', title: 't', person: 'kid', fields: [] };
-    expect(mayRead('alex', ['kid'], record)).toBe(true);
-    expect(mayRead('alex', [], record)).toBe(false);
+    const both = { ...demo(), users: ['alex', 'sam'] };
+    for (const who of ['alex', 'sam'])
+      expect((await hestiaReply(both, who, 'x', false)).text).toContain('Demo car insurance');
   });
 
   it("refuses a field the record doesn't have and an unmatched record", async () => {
@@ -160,8 +155,8 @@ describe('hestia records', () => {
 
   it('fails closed when records cannot be read or the audit line cannot be written', async () => {
     respond = pick('lookup', 'demo-passport', 'number');
-    const broken = { list: demoRecords('alex').list, read: () => Promise.reject(new Error('down')) };
-    expect((await hestiaReply({ ...config(), records: () => broken }, 'alex', 'x', false)).text).toBe(
+    const broken = { list: demoRecords.list, read: () => Promise.reject(new Error('down')) };
+    expect((await hestiaReply({ ...config(), records: broken }, 'alex', 'x', false)).text).toBe(
       HESTIA_TEXT.recordsFailed,
     );
     expect((await hestiaReply({ ...demo(), auditFile: dir }, 'alex', 'x', false)).text).toBe(HESTIA_TEXT.recordsFailed);
@@ -240,6 +235,40 @@ describe('hestia in the app channel', () => {
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ text }),
     });
+
+  const api = (p: string, body?: unknown) =>
+    fetch(`${base}/v1/hestia/${p}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+  it('serves the Private tab: labels and expiry without values, one audited value on reveal', async () => {
+    const list = await api('records');
+    expect(list.headers.get('cache-control')).toBe('no-store');
+    const text = await list.text();
+    expect(text).toContain('Demo passport');
+    expect(text).not.toContain('DEMO-000123');
+
+    const soon = (await (await api('expiring?days=366')).json()) as any;
+    expect(soon.records.map((r: any) => r.id)).toEqual(['demo-car']); // the 2031 passport is outside the window
+
+    const reveal = await api('reveal', { record: 'demo-passport', field: 'number' });
+    expect(reveal.headers.get('cache-control')).toBe('no-store');
+    expect(await reveal.json()).toEqual({ value: 'DEMO-000123' });
+    const audit = fs.readFileSync(auditFile, 'utf8').trim().split('\n').at(-1)!;
+    expect(JSON.parse(audit)).toMatchObject({
+      user: 'alex',
+      intent: 'reveal',
+      record: 'demo-passport',
+      outcome: 'revealed',
+    });
+    expect(audit).not.toContain('DEMO-000123');
+
+    expect((await api('reveal', { record: 'demo-passport', field: 'phone' })).status).toBe(404);
+    expect((await api('reveal', { record: 'demo-passport' })).status).toBe(400);
+    expect(seen).toHaveLength(0); // the Private tab never calls the model
+  });
 
   it('never previews message text in a push', async () => {
     sent.length = 0;
