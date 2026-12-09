@@ -5,7 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { lookup } from '../registry.js';
 import { GROUP_SCOPE_RESOURCES } from '../registry.js';
-import { describeRedeploy, lookupStack, parseStackId } from './ops.js';
+import { describeRedeploy, isBlockedStackName, lookupStack, parseComposePath, parseStackId } from './ops.js';
 
 beforeAll(() => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ops-'));
@@ -56,14 +56,37 @@ describe('ops redeploy-stack', () => {
 
   it('describes stack name, host and action for the card', async () => {
     const calls = stubDockhand({
-      '/api/git/stacks/25': { id: 25, stackName: 'gatus-watchdog', environmentId: 3 },
+      '/api/git/stacks/25': { id: 25, stackName: 'homepage', environmentId: 3 },
       '/api/environments/3': { id: 3, name: 'ubuntu-01' },
     });
     const text = await lookup('ops-redeploy-stack')!.preApproval!({ stack: 25 });
     expect(text).toBe(
-      'Stack: gatus-watchdog (git stack #25)\nHost: ubuntu-01\nAction: redeploy from git (pull, then docker compose up)',
+      'Stack: homepage (git stack #25)\nHost: ubuntu-01\nAction: redeploy from git (pull, then docker compose up)',
     );
     expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('refuses protected stacks on redeploy, register, and remove', async () => {
+    expect(isBlockedStackName('caddy')).toBe(true);
+    expect(isBlockedStackName('gatus-watchdog')).toBe(true);
+    expect(isBlockedStackName('pocket-id')).toBe(true);
+    expect(isBlockedStackName('homepage')).toBe(false);
+    stubDockhand({
+      '/api/git/stacks/25': { id: 25, stackName: 'gatus-watchdog', environmentId: 3 },
+      '/api/environments/3': { id: 3, name: 'vps-01' },
+    });
+    await expect(lookup('ops-redeploy-stack')!.preApproval!({ stack: 25 })).rejects.toThrow(/protected/);
+    await expect(lookup('ops-remove-stack')!.preApproval!({ stack: 25 })).rejects.toThrow(/protected/);
+    await expect(
+      lookup('ops-register-stack')!.preApproval!({
+        name: 'caddy',
+        env: 1,
+        repo: 1,
+        'compose-path': 'vps-01/caddy/docker-compose.yml',
+      }),
+    ).rejects.toThrow(/protected/);
+    expect(parseComposePath('ubuntu-01/demo/docker-compose.yml')).toBe('ubuntu-01/demo/docker-compose.yml');
+    expect(() => parseComposePath('../evil/compose.yaml')).toThrow(/--compose-path/);
   });
 
   it('refuses a stack whose name could carry markup', async () => {
