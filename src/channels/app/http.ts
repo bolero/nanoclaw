@@ -29,6 +29,7 @@ import path from 'path';
 
 import { log } from '../../log.js';
 import { SharedConversations } from './shared.js';
+import { TopicScopeRegistry } from './topics.js';
 import {
   FEEDBACK_VALUES,
   type ActionItem,
@@ -82,6 +83,8 @@ export interface AppApiDeps {
   dashboard(userHandle: string): unknown;
   /** Chats several users share (e.g. the Family chat); none when omitted. */
   shared?: SharedConversations;
+  /** Server-derived per-app topic scoping (APP_APNS_TOPICS). */
+  topics?: TopicScopeRegistry;
 }
 
 export const MAX_BODY_BYTES = 30 * 1024 * 1024;
@@ -98,9 +101,14 @@ class HttpError extends Error {
   }
 }
 
+interface EventClient {
+  res: http.ServerResponse;
+  allowConversation?: (conversationId: string) => boolean;
+}
+
 /** Live SSE subscribers per user handle, and which devices have the app open. */
 export class EventHub {
-  private readonly clients = new Map<string, Set<http.ServerResponse>>();
+  private readonly clients = new Map<string, Set<EventClient>>();
   private readonly liveDevices = new Map<string, number>();
 
   constructor(
@@ -108,20 +116,32 @@ export class EventHub {
     private readonly shared: SharedConversations = new SharedConversations(),
   ) {}
 
-  add(userHandle: string, res: http.ServerResponse, deviceId?: string): void {
+  add(
+    userHandle: string,
+    res: http.ServerResponse,
+    deviceId?: string,
+    allowConversation?: (conversationId: string) => boolean,
+  ): void {
     let set = this.clients.get(userHandle);
     if (!set) {
       set = new Set();
       this.clients.set(userHandle, set);
     }
-    set.add(res);
+    set.add({ res, allowConversation });
     if (deviceId) this.liveDevices.set(deviceId, (this.liveDevices.get(deviceId) ?? 0) + 1);
   }
 
   remove(userHandle: string, res: http.ServerResponse, deviceId?: string): void {
     const set = this.clients.get(userHandle);
-    set?.delete(res);
-    if (set && set.size === 0) this.clients.delete(userHandle);
+    if (set) {
+      for (const c of set) {
+        if (c.res === res) {
+          set.delete(c);
+          break;
+        }
+      }
+      if (set.size === 0) this.clients.delete(userHandle);
+    }
     if (deviceId) {
       const n = (this.liveDevices.get(deviceId) ?? 1) - 1;
       if (n > 0) this.liveDevices.set(deviceId, n);
@@ -137,13 +157,13 @@ export class EventHub {
   publishMessage(message: AppMessage): void {
     const data = this.present(message);
     for (const handle of this.shared.audience(message.conversationId, message.userHandle)) {
-      this.send(handle, 'message', data, message.rev);
+      this.send(handle, 'message', data, message.rev, message.conversationId);
     }
   }
 
   publishTyping(userHandle: string, conversationId: string, status: string | null): void {
     for (const handle of this.shared.audience(conversationId, userHandle)) {
-      this.send(handle, 'typing', { conversationId, status });
+      this.send(handle, 'typing', { conversationId, status }, undefined, conversationId);
     }
   }
 
@@ -152,18 +172,19 @@ export class EventHub {
   }
 
   closeAll(): void {
-    for (const set of this.clients.values()) for (const res of set) res.end();
+    for (const set of this.clients.values()) for (const c of set) c.res.end();
     this.clients.clear();
   }
 
-  private send(userHandle: string, event: string, data: unknown, id?: number): void {
+  private send(userHandle: string, event: string, data: unknown, id?: number, conversationId?: string): void {
     const set = this.clients.get(userHandle);
     if (!set) return;
     const frame = `${id !== undefined ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of set) {
+    for (const client of set) {
+      if (conversationId && client.allowConversation && !client.allowConversation(conversationId)) continue;
       /* eslint-disable no-catch-all/no-catch-all -- one dead stream must not stop delivery to the others */
       try {
-        res.write(frame);
+        client.res.write(frame);
       } catch (err) {
         log.debug('App SSE write failed', { err });
       }
@@ -194,12 +215,18 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       const body = await readJson(req);
       const code = typeof body.code === 'string' ? body.code : '';
       const deviceName = typeof body.deviceName === 'string' ? body.deviceName : 'device';
+      const topics = deps.topics ?? new TopicScopeRegistry();
+      const rawTopic = typeof body.topic === 'string' && body.topic.trim() ? body.topic.trim() : null;
+      if (rawTopic && !topics.isAllowedTopic(rawTopic)) {
+        throw new HttpError(400, 'unknown apns topic');
+      }
       const result = code ? deps.store.redeemPairCode(code, deviceName) : null;
       if (!result) {
         pairFailures.push(now);
         throw new HttpError(401, 'invalid or expired code');
       }
-      log.info('App device paired', { deviceId: result.device.id, user: result.device.userHandle });
+      if (rawTopic) deps.store.setDeviceTopic(result.device.id, rawTopic);
+      log.info('App device paired', { deviceId: result.device.id, user: result.device.userHandle, topic: rawTopic });
       return json(res, 200, {
         token: result.token,
         deviceId: result.device.id,
@@ -211,21 +238,32 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     deps.store.touchDevice(device.id);
     const handle = device.userHandle;
     const shared = deps.shared ?? new SharedConversations();
+    const topics = deps.topics ?? new TopicScopeRegistry();
     const sharedIds = shared.idsFor(handle);
-    /** A message in one of this user's conversations (their own, or a shared one they belong to). */
-    const canSeeMessage = (m: AppMessage) => m.userHandle === handle || shared.canSee(handle, m.conversationId);
+    const allowConversation = (conversationId: string): boolean =>
+      topics.allowsConversation(device.apnsTopic, conversationId, (t) =>
+        deps.store.hasActiveDeviceWithTopic(handle, t),
+      );
+    /** A message in one of this user's conversations allowed for this device's app scope. */
+    const canSeeMessage = (m: AppMessage) =>
+      (m.userHandle === handle || shared.canSee(handle, m.conversationId)) && allowConversation(m.conversationId);
 
     if (method === 'GET' && route[0] === 'me' && route.length === 1) {
       return json(res, 200, { user: await userPayload(handle), device: publicDevice(device) });
     }
 
     if (method === 'GET' && route[0] === 'conversations' && route.length === 1) {
-      return json(res, 200, { conversations: await deps.listConversations(handle) });
+      const all = await deps.listConversations(handle);
+      return json(res, 200, { conversations: all.filter((c) => allowConversation(c.id)) });
     }
 
     if (route[0] === 'conversations' && route.length === 3 && route[2] === 'messages') {
       const conversationId = decodeURIComponent(route[1]!);
-      if (!shared.canSee(handle, conversationId) || !(await deps.conversationExists(conversationId))) {
+      if (
+        !shared.canSee(handle, conversationId) ||
+        !allowConversation(conversationId) ||
+        !(await deps.conversationExists(conversationId))
+      ) {
         throw new HttpError(404, 'no such conversation');
       }
       if (method === 'GET') {
@@ -246,20 +284,23 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
 
     if (method === 'GET' && route[0] === 'feed' && route.length === 1) {
       return json(res, 200, {
-        needsYou: deps.store.openCards(handle, sharedIds),
-        messages: deps.store.feedPage(handle, url.searchParams.get('before'), limitParam(url), sharedIds),
+        needsYou: deps.store.openCards(handle, sharedIds).filter((m) => allowConversation(m.conversationId)),
+        messages: deps.store
+          .feedPage(handle, url.searchParams.get('before'), limitParam(url), sharedIds)
+          .filter((m) => allowConversation(m.conversationId)),
       });
     }
 
     if (method === 'GET' && route[0] === 'sync' && route.length === 1) {
       const after = Number(url.searchParams.get('after') ?? '0') || 0;
       const limit = limitParam(url, 500);
-      const messages = deps.store.syncForUser(handle, after, limit, sharedIds);
-      const rev = messages.length ? messages[messages.length - 1]!.rev : after;
+      const rawMessages = deps.store.syncForUser(handle, after, limit, sharedIds);
+      const rev = rawMessages.length ? rawMessages[rawMessages.length - 1]!.rev : after;
+      const messages = rawMessages.filter((m) => allowConversation(m.conversationId));
       return json(res, 200, {
         messages: messages.map((m) => deps.store.present(m)),
         rev,
-        more: messages.length === limit,
+        more: rawMessages.length === limit,
       });
     }
 
@@ -329,7 +370,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     }
 
     if (method === 'GET' && route[0] === 'events' && route.length === 1) {
-      return openEventStream(req, res, url, handle, device.id, sharedIds);
+      return openEventStream(req, res, url, handle, device.id, sharedIds, allowConversation);
     }
 
     if (method === 'GET' && route[0] === 'files' && route.length === 2) {
@@ -363,7 +404,17 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       const token =
         typeof body.apnsToken === 'string' && /^[0-9a-fA-F]{32,200}$/.test(body.apnsToken) ? body.apnsToken : null;
       const env = body.environment === 'production' ? 'production' : 'development';
-      deps.store.setApnsToken(device.id, token, token ? env : null);
+      let topic: string | null | undefined = undefined;
+      if ('topic' in body) {
+        if (body.topic === null || body.topic === '') {
+          topic = null;
+        } else if (typeof body.topic === 'string' && topics.isAllowedTopic(body.topic.trim())) {
+          topic = body.topic.trim();
+        } else {
+          throw new HttpError(400, 'unknown apns topic');
+        }
+      }
+      deps.store.setApnsToken(device.id, token, token ? env : null, topic);
       return json(res, 200, { ok: true });
     }
 
@@ -389,6 +440,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     handle: string,
     deviceId: string,
     sharedIds: readonly string[] = [],
+    allowConversation?: (conversationId: string) => boolean,
   ): void {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -401,11 +453,12 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
     const lastId = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? 'NaN');
     if (Number.isFinite(lastId)) {
       for (const row of deps.store.syncForUser(handle, lastId, 500, sharedIds)) {
+        if (allowConversation && !allowConversation(row.conversationId)) continue;
         const message = deps.store.present(row);
         res.write(`id: ${message.rev}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
       }
     }
-    hub.add(handle, res, deviceId);
+    hub.add(handle, res, deviceId, allowConversation);
     const heartbeat = setInterval(() => res.write(': ping\n\n'), SSE_HEARTBEAT_MS);
     req.on('close', () => {
       clearInterval(heartbeat);
@@ -428,7 +481,14 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
 }
 
 function publicDevice(d: Device): Record<string, unknown> {
-  return { id: d.id, name: d.name, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt, push: d.apnsToken !== null };
+  return {
+    id: d.id,
+    name: d.name,
+    createdAt: d.createdAt,
+    lastSeenAt: d.lastSeenAt,
+    push: d.apnsToken !== null,
+    topic: d.apnsTopic,
+  };
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown): void {

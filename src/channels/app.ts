@@ -50,6 +50,7 @@ import {
 } from './app/hestia.js';
 import { conversationOwner, parseConversationId } from './app/ids.js';
 import { SharedConversations } from './app/shared.js';
+import { TopicScopeRegistry } from './app/topics.js';
 import { getAppStore } from './app/instance.js';
 import {
   ApnsClient,
@@ -95,9 +96,11 @@ const ENV_KEYS = [
   'APP_APNS_KEY_ID',
   'APP_APNS_TEAM_ID',
   'APP_APNS_TOPIC',
+  'APP_APNS_TOPICS',
   'APP_PUSH_QUIET_HOURS',
   'APP_PUSH_URGENT_AGENTS',
   'APP_DASHBOARD_FILE',
+  'APP_SHARED_CONVERSATIONS',
   ...HESTIA_ENV_KEYS,
 ];
 
@@ -113,6 +116,8 @@ export interface AppChannelConfig {
   hestia?: HestiaConfig | null;
   /** Chats several app users share (APP_SHARED_CONVERSATIONS), e.g. the Family chat. */
   shared?: SharedConversations;
+  /** Server-derived per-app topic scoping (APP_APNS_TOPICS). */
+  topics?: TopicScopeRegistry;
 }
 
 /** What delivery needs from APNs; ApnsClient in production, a stub in tests. */
@@ -121,7 +126,7 @@ export interface PushSender {
     token: string,
     env: 'development' | 'production',
     payload: Record<string, unknown>,
-    opts?: { collapseId?: string; priority?: 5 | 10 },
+    opts?: { collapseId?: string; priority?: 5 | 10; topic?: string },
   ): Promise<ApnsResult>;
   close(): void;
 }
@@ -163,6 +168,7 @@ export function readAppChannelConfig(): AppChannelConfig | null {
     dashboardFile: get('APP_DASHBOARD_FILE')?.replace(/^~(?=\/)/, os.homedir()) ?? null,
     hestia: readHestiaConfig(get),
     shared: SharedConversations.parse(get('APP_SHARED_CONVERSATIONS')),
+    topics: TopicScopeRegistry.parse(get('APP_APNS_TOPICS'), topic ?? null),
   };
 }
 
@@ -197,6 +203,7 @@ export function createAppAdapter(
   pushSender?: PushSender | null,
 ): ChannelAdapter {
   const shared = config.shared ?? new SharedConversations();
+  const topics = config.topics ?? new TopicScopeRegistry(config.push?.topic ?? null);
   const hub = new EventHub((m) => store.present(m), shared);
   const privateTimers = new Set<NodeJS.Timeout>();
   let setupConfig: ChannelSetup | null = null;
@@ -229,8 +236,13 @@ export function createAppAdapter(
 
   async function notifyOne(message: AppMessage, recipient: string): Promise<void> {
     if (!push || !config.push) return;
-    // A device with the app open already shows the message; the others still get it.
-    const targets = store.pushTargets(recipient).filter((d) => !hub.isDeviceLive(d.id));
+    // Only devices whose app scope covers this conversation (with Relay fallback until a dedicated app has a push token).
+    const hasPushTopic = (t: string): boolean => store.hasActivePushDeviceWithTopic(recipient, t);
+    const targets = store
+      .pushTargets(recipient)
+      .filter(
+        (d) => !hub.isDeviceLive(d.id) && topics.allowsConversation(d.apnsTopic, message.conversationId, hasPushTopic),
+      );
     if (targets.length === 0) return;
     const agent = (await conversationAgents(message.conversationId))[0] ?? null;
     const decision = decidePush({
@@ -256,21 +268,26 @@ export function createAppAdapter(
         : message.kind === 'card' && message.card
           ? previewLine(`${message.card.title}: ${message.card.question}`)
           : previewLine(message.text) || (message.files.length ? 'Sent an attachment' : 'New message');
-    const payload = {
-      aps: {
-        alert: { title, body },
-        badge: store.countOpenCards(recipient, shared.idsFor(recipient)),
-        sound: decision.level === 'passive' ? undefined : 'default',
-        'thread-id': message.conversationId,
-        'interruption-level': decision.level,
-      },
-      conversationId: message.conversationId,
-      messageId: message.id,
-    };
+    const sharedIds = shared.idsFor(recipient);
     for (const device of targets) {
+      const badge = store.countOpenCards(recipient, sharedIds, (convId) =>
+        topics.allowsConversation(device.apnsTopic, convId, hasPushTopic),
+      );
+      const payload = {
+        aps: {
+          alert: { title, body },
+          badge,
+          sound: decision.level === 'passive' ? undefined : 'default',
+          'thread-id': message.conversationId,
+          'interruption-level': decision.level,
+        },
+        conversationId: message.conversationId,
+        messageId: message.id,
+      };
       const result = await push.send(device.apnsToken!, device.apnsEnv ?? 'development', payload, {
         collapseId: message.id,
         priority: decision.level === 'passive' ? 5 : 10,
+        topic: device.apnsTopic ?? config.push.topic,
       });
       if (result.ok) continue;
       if (isDeadToken(result)) store.clearApnsToken(device.apnsToken!);
@@ -409,6 +426,7 @@ export function createAppAdapter(
   const deps: AppApiDeps = {
     store,
     shared,
+    topics,
     dashboard: dashboardFor,
     listConversations,
     conversationExists,

@@ -125,6 +125,8 @@ export interface Device {
   apnsToken: string | null;
   /** 'development' (sandbox, direct installs) or 'production' (TestFlight/App Store). */
   apnsEnv: 'development' | 'production' | null;
+  /** Optional APNs bundle topic (e.g. a dedicated ops app); null uses the default APP_APNS_TOPIC. */
+  apnsTopic: string | null;
 }
 
 export interface AgentMeta {
@@ -165,6 +167,7 @@ interface DeviceRow {
   revoked_at: string | null;
   apns_token: string | null;
   apns_env: string | null;
+  apns_topic: string | null;
 }
 
 const SCHEMA = `
@@ -267,6 +270,7 @@ export class AppStore {
     this.db.exec(SCHEMA);
     const cols = this.db.prepare('PRAGMA table_info(devices)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'apns_env')) this.db.exec('ALTER TABLE devices ADD COLUMN apns_env TEXT');
+    if (!cols.some((c) => c.name === 'apns_topic')) this.db.exec('ALTER TABLE devices ADD COLUMN apns_topic TEXT');
     const mcols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
     if (!mcols.some((c) => c.name === 'category')) this.db.exec('ALTER TABLE messages ADD COLUMN category TEXT');
     if (!mcols.some((c) => c.name === 'items_json')) this.db.exec('ALTER TABLE messages ADD COLUMN items_json TEXT');
@@ -336,6 +340,7 @@ export class AppStore {
         revokedAt: null,
         apnsToken: null,
         apnsEnv: null,
+        apnsTopic: null,
       };
       this.db
         .prepare(
@@ -369,8 +374,39 @@ export class AppStore {
     this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(now, id);
   }
 
-  setApnsToken(id: string, apnsToken: string | null, env: 'development' | 'production' | null = null): void {
-    this.db.prepare('UPDATE devices SET apns_token = ?, apns_env = ? WHERE id = ?').run(apnsToken, env, id);
+  setApnsToken(
+    id: string,
+    apnsToken: string | null,
+    env: 'development' | 'production' | null = null,
+    topic?: string | null,
+  ): void {
+    if (topic === undefined) {
+      this.db.prepare('UPDATE devices SET apns_token = ?, apns_env = ? WHERE id = ?').run(apnsToken, env, id);
+    } else {
+      this.db
+        .prepare('UPDATE devices SET apns_token = ?, apns_env = ?, apns_topic = ? WHERE id = ?')
+        .run(apnsToken, env, topic, id);
+    }
+  }
+
+  setDeviceTopic(id: string, topic: string | null): void {
+    this.db.prepare('UPDATE devices SET apns_topic = ? WHERE id = ?').run(topic, id);
+  }
+
+  hasActiveDeviceWithTopic(userHandle: string, topic: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 FROM devices WHERE user_handle = ? AND revoked_at IS NULL AND apns_topic = ? LIMIT 1')
+      .get(userHandle, topic);
+    return row !== undefined;
+  }
+
+  hasActivePushDeviceWithTopic(userHandle: string, topic: string): boolean {
+    const row = this.db
+      .prepare(
+        'SELECT 1 FROM devices WHERE user_handle = ? AND revoked_at IS NULL AND apns_topic = ? AND apns_token IS NOT NULL LIMIT 1',
+      )
+      .get(userHandle, topic);
+    return row !== undefined;
   }
 
   /** Forget a token APNs rejected (app removed, token rotated). */
@@ -394,15 +430,22 @@ export class AppStore {
     return row.at;
   }
 
-  countOpenCards(userHandle: string, sharedIds: readonly string[] = []): number {
-    const mine = mineClause(sharedIds);
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM messages WHERE ${mine} AND kind = 'card'
-           AND json_extract(card_json, '$.resolution') IS NULL`,
-      )
-      .get(userHandle, ...sharedIds) as { n: number };
-    return row.n;
+  countOpenCards(
+    userHandle: string,
+    sharedIds: readonly string[] = [],
+    allowConversation?: (conversationId: string) => boolean,
+  ): number {
+    if (!allowConversation) {
+      const mine = mineClause(sharedIds);
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM messages WHERE ${mine} AND kind = 'card'
+             AND json_extract(card_json, '$.resolution') IS NULL`,
+        )
+        .get(userHandle, ...sharedIds) as { n: number };
+      return row.n;
+    }
+    return this.openCards(userHandle, sharedIds).filter((m) => allowConversation(m.conversationId)).length;
   }
 
   listDevices(userHandle?: string): Device[] {
@@ -754,6 +797,7 @@ function toDevice(row: DeviceRow): Device {
     revokedAt: row.revoked_at,
     apnsToken: row.apns_token,
     apnsEnv: row.apns_env === 'development' || row.apns_env === 'production' ? row.apns_env : null,
+    apnsTopic: row.apns_topic ?? null,
   };
 }
 

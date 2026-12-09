@@ -138,7 +138,7 @@ export class ApnsClient {
     deviceToken: string,
     env: 'development' | 'production',
     payload: Record<string, unknown>,
-    opts: { collapseId?: string; priority?: 5 | 10 } = {},
+    opts: { collapseId?: string; priority?: 5 | 10; topic?: string } = {},
   ): Promise<ApnsResult> {
     return new Promise((resolve) => {
       let req: http2.ClientHttp2Stream;
@@ -147,7 +147,7 @@ export class ApnsClient {
           ':method': 'POST',
           ':path': `/3/device/${deviceToken}`,
           authorization: `bearer ${this.bearer()}`,
-          'apns-topic': this.config.topic,
+          'apns-topic': opts.topic ?? this.config.topic,
           'apns-push-type': 'alert',
           'apns-priority': String(opts.priority ?? 10),
           ...(opts.collapseId ? { 'apns-collapse-id': opts.collapseId.slice(0, 64) } : {}),

@@ -27,7 +27,12 @@ import { writeSessionMessage } from '../../session-manager.js';
 import type { PendingApproval } from '../../types.js';
 import { hasAdminPrivilege, isGlobalAdmin, isOwner } from '../permissions/db/user-roles.js';
 import { finalizeReject } from './finalize.js';
-import { getApprovalHandler, notifyApprovalResolved, REJECT_WITH_REASON_VALUE } from './primitive.js';
+import {
+  getApprovalHandler,
+  isOwnerOnlyAction,
+  notifyApprovalResolved,
+  REJECT_WITH_REASON_VALUE,
+} from './primitive.js';
 import { armReasonCapture } from './reason-capture.js';
 
 export async function handleApprovalsResponse(payload: ResponsePayload): Promise<ResponseOutcome | false> {
@@ -131,6 +136,16 @@ export function namespacedUserId(payload: ResponsePayload): string | null {
 export async function isAuthorizedApprovalClick(approval: PendingApproval, payload: ResponsePayload): Promise<boolean> {
   const userId = namespacedUserId(payload);
   if (!userId) return false;
+
+  let parsedPayload: Record<string, unknown> | null = null;
+  try {
+    parsedPayload = JSON.parse(approval.payload) as Record<string, unknown>;
+  } catch {
+    parsedPayload = null;
+  }
+  if (isOwnerOnlyAction(approval.action, parsedPayload)) {
+    if (!(await isOwner(userId))) return false;
+  }
 
   // An approval may name a specific approver; only that exact user may resolve it.
   if (approval.approver_user_id) {

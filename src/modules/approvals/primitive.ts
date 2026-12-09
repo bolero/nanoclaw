@@ -28,7 +28,8 @@ import {
   type RawOption,
 } from '../../channels/ask-question.js';
 import { APPROVAL_CHANNEL } from '../../config.js'; // nanoclaw:local
-import { getMessagingGroup } from '../../db/messaging-groups.js';
+import { getAgentGroup } from '../../db/agent-groups.js';
+import { getMessagingGroup, getMessagingGroupByPlatform } from '../../db/messaging-groups.js';
 import { createPendingApproval, deletePendingApproval, getSession } from '../../db/sessions.js';
 import { getDeliveryAdapter } from '../../delivery.js';
 import { requestWake } from '../../request-wake.js';
@@ -134,6 +135,44 @@ export async function notifyApprovalResolved(event: ApprovalResolvedEvent): Prom
       });
     }
   }
+}
+
+const OPS_RATE_WINDOW_MS = 60 * 60 * 1000;
+const opsApprovalTimestamps = new Map<string, number[]>();
+
+/** Actions that only an owner may approve (never global or scoped admins). */
+export function isOwnerOnlyAction(action: string, payload?: Record<string, unknown> | null): boolean {
+  if (action.startsWith('cli:ops:') || action.startsWith('ops:')) return true;
+  if (payload && payload.resource === 'ops') return true;
+  return false;
+}
+
+/** Reset ops approval rate-limit state (tests only). */
+export function resetOpsApprovalRateLimit(): void {
+  opsApprovalTimestamps.clear();
+}
+
+function checkOpsRateLimit(agentGroupId: string, now = Date.now()): boolean {
+  const maxPerHour = Math.max(1, Number(process.env.OPS_APPROVAL_MAX_PER_HOUR ?? '5') || 5);
+  const key = agentGroupId || 'default';
+  const prev = (opsApprovalTimestamps.get(key) ?? []).filter((t) => t > now - OPS_RATE_WINDOW_MS);
+  if (prev.length >= maxPerHour) {
+    opsApprovalTimestamps.set(key, prev);
+    return false;
+  }
+  prev.push(now);
+  opsApprovalTimestamps.set(key, prev);
+  return true;
+}
+
+function approvalAgentChats(): Set<string> {
+  const raw = process.env.APP_APPROVAL_AGENT_CHATS ?? 'argus';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
 }
 
 // ── Approver picking ──
@@ -262,7 +301,20 @@ export async function requestApproval(opts: RequestApprovalOptions): Promise<voi
     return;
   }
 
-  const approvers = approverUserId ? [approverUserId] : await pickApprover(session.agent_group_id);
+  const ownerOnly = isOwnerOnlyAction(action, payload);
+  if (ownerOnly && !checkOpsRateLimit(session.agent_group_id)) {
+    await notifyAgent(
+      session,
+      `${action} refused: ops approval rate limit reached (${process.env.OPS_APPROVAL_MAX_PER_HOUR ?? '5'}/hour). Wait before requesting more.`,
+    );
+    return;
+  }
+
+  const approvers = approverUserId
+    ? [approverUserId]
+    : ownerOnly
+      ? (await getOwners()).map((r) => r.user_id)
+      : await pickApprover(session.agent_group_id);
   if (approvers.length === 0) {
     await notifyAgent(session, `${action} failed: no owner or admin configured to approve.`);
     return;
@@ -271,10 +323,20 @@ export async function requestApproval(opts: RequestApprovalOptions): Promise<voi
   const origin = session.messaging_group_id ? await getMessagingGroup(session.messaging_group_id) : undefined;
   const originChannelType = origin?.channel_type ?? '';
 
-  const target = await pickApprovalDelivery(approvers, originChannelType, origin?.instance);
-  if (!target) {
+  const picked = await pickApprovalDelivery(approvers, originChannelType, origin?.instance);
+  if (!picked) {
     await notifyAgent(session, `${action} failed: no DM channel found for any eligible approver.`);
     return;
+  }
+  let target = picked;
+  if (target.messagingGroup.channel_type === 'app' && session.agent_group_id) {
+    const ag = await getAgentGroup(session.agent_group_id);
+    if (ag?.folder && approvalAgentChats().has(ag.folder)) {
+      const dedicated = await getMessagingGroupByPlatform('app', `${target.messagingGroup.platform_id}:${ag.folder}`);
+      if (dedicated) {
+        target = { userId: target.userId, messagingGroup: dedicated };
+      }
+    }
   }
 
   const approvalId = `appr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
