@@ -127,6 +127,8 @@ export interface DashboardConfig {
   calendar_labels?: Record<string, string>;
   /** Gatus base URL for service health on Ops. */
   gatus_url?: string;
+  /** Optional private JSON file configuring extra Ops collectors (Beszel, PeaNUT, Dockhand, Forgejo, Homepage). */
+  ops_sources_file?: string;
   /** Per app handle: whose OmniFocus / Reminders tasks show on that person's Today (read-only). */
   tasks?: Record<string, { omnifocus: boolean; reminders: 'all' | string[] }>;
   /** MCP endpoints of the host-side bridges the dashboard reads tasks from. */
@@ -425,6 +427,7 @@ export function validateHomeConfig(raw: unknown): HomeConfig {
         'audience',
         'today_calendars',
         'gatus_url',
+        'ops_sources_file',
         'weather',
         'tasks',
         'task_bridges',
@@ -536,6 +539,9 @@ export function validateHomeConfig(raw: unknown): HomeConfig {
     }
     if (d.gatus_url !== undefined) {
       dashboard.gatus_url = v.str(d.gatus_url, 'dashboard.gatus_url', /^https?:\/\/[^\s]+$/).replace(/\/+$/, '');
+    }
+    if (d.ops_sources_file !== undefined) {
+      dashboard.ops_sources_file = v.str(d.ops_sources_file, 'dashboard.ops_sources_file');
     }
     if (d.tasks !== undefined) {
       const t = v.obj(d.tasks, 'dashboard.tasks', Object.keys((d.tasks as object) ?? {}), []);

@@ -26,6 +26,7 @@ import Database from 'better-sqlite3';
 
 import { GoogleTokens } from './google-broker.js';
 import { type HomeConfig, loadHomeConfig } from './home-config.js';
+import { collectExtraOpsSections, loadOpsSources } from './ops-collectors.js';
 
 const execFileAsync = promisify(execFile);
 const CAL = 'https://www.googleapis.com/calendar/v3';
@@ -1252,6 +1253,7 @@ export async function buildDashboard(opts: {
     });
   }
   const mailReview = opts.mailReviewDir ? collectMailReview(opts.mailReviewDir, opts.now) : null;
+  const extraOps = await collectExtraOpsSections(loadOpsSources(d.ops_sources_file), d.gatus_url, opts.fetch);
   const prev = (board: Board, id: string) =>
     opts.previous?.boards
       .find((b) => b.id === board.id && b.audience.join(',') === board.audience.join(','))
@@ -1270,7 +1272,7 @@ export async function buildDashboard(opts: {
         id: 'ops',
         title: 'Ops',
         audience: d.audience.ops,
-        sections: [services, alerts, approvals, tasks, feedback, ...(mailReview ? [mailReview] : [])],
+        sections: [services, alerts, ...extraOps, approvals, tasks, feedback, ...(mailReview ? [mailReview] : [])],
       }),
     ],
   };
