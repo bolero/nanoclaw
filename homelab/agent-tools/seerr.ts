@@ -16,6 +16,8 @@
  * Base URL: $SEERR_URL, else the first line of seerr.url next to this file. Output is JSON.
  */
 
+import { loadPerson, lockFor } from './person.ts';
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export const MEDIA_STATUS: Record<number, string> = {
@@ -141,8 +143,20 @@ export function defaultBase(): string {
   return fail('no Seerr URL: set SEERR_URL or write it to seerr.url next to seerr.ts');
 }
 
-export async function main(argv: string[], fetchImpl: Fetch = fetch, base = defaultBase()) {
+export type Self = { name: string; userId: number };
+
+/** Person mode: person.json has `seerr` ({url?, userId}); the gateway also pins X-Api-User to that user. */
+export function loadSelf(person = loadPerson()): Self | undefined {
+  return person?.seerr?.userId ? { name: person.name, userId: Number(person.seerr.userId) } : undefined;
+}
+
+export function defaultBaseFor(person = loadPerson()): string {
+  return process.env.SEERR_URL || person?.seerr?.url || defaultBase();
+}
+
+export async function main(argv: string[], fetchImpl: Fetch = fetch, base = defaultBaseFor(), self: Self | undefined = loadSelf()) {
   const { pos, opts } = parseArgs(argv);
+  if (self) lockFor(opts, self.name);
   const c = makeClient(base.replace(/\/+$/, ''), fetchImpl);
   const [cmd, ...rest] = pos;
 
@@ -173,11 +187,12 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, base = defa
       if (!Number.isInteger(tmdbId) || tmdbId <= 0) fail(`bad tmdb id "${idRaw}"`);
       if (!opts.for) fail('--for <first name> is required (who is asking)');
       if (type === 'movie' && opts.seasons) fail('--seasons is only for tv');
-      const user = await findUser(c, opts.for);
+      const user = self ? { id: self.userId, displayName: self.name } : await findUser(c, opts.for);
       const details = await c.get(`/${type}/${tmdbId}`);
       const status = details.mediaInfo?.status ?? 1;
       if (status === 5) return { done: false, reason: 'already available', title: await title(c, type, tmdbId) };
-      const body: Record<string, unknown> = { mediaType: type, mediaId: tmdbId, userId: user.id };
+      // In person mode the request is filed as the acting user (Seerr refuses userId without request-management rights).
+      const body: Record<string, unknown> = self ? { mediaType: type, mediaId: tmdbId } : { mediaType: type, mediaId: tmdbId, userId: user.id };
       if (type === 'tv') body.seasons = parseSeasons(opts.seasons);
       const r = await c.post('/request', body);
       return {
@@ -194,7 +209,7 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, base = defa
     }
     case 'recent': {
       const take = Math.min(Math.max(Number(opts.take ?? 10) || 10, 1), 30);
-      const res = await c.get(`/request?take=${take}&filter=all&sort=added`);
+      const res = await c.get(`/request?take=${take}&filter=all&sort=added${self ? `&requestedBy=${self.userId}` : ''}`);
       return { recent: await describeRequests(c, res.results ?? []) };
     }
     case 'approve':

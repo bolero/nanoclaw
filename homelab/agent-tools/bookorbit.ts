@@ -40,10 +40,12 @@
  * "libraryId": N}}, "preferredFormats"?: {"ebook": [...], "audiobook": [...]}} (default epub; m4b, m4a). $BOOKORBIT_URL overrides the url. Output is JSON.
  */
 
+import { loadPerson, lockFor } from './person.ts';
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 type Kind = 'audiobook' | 'ebook';
 export type Person = { userId: number; libraryId: number };
-export type Config = { url: string; people: Record<string, Person>; preferredFormats?: Partial<Record<Kind, string[]>> };
+export type Config = { url: string; people: Record<string, Person>; preferredFormats?: Partial<Record<Kind, string[]>>; only?: string };
 
 /** BookOrbit scores a preferred format 12 points (another usable format 6), so these lift releases
  * toward the auto-grab score; other formats are still allowed. Override in bookorbit.json. */
@@ -181,7 +183,14 @@ async function readAll(res: Response, signal: AbortSignal): Promise<string> {
   return text;
 }
 
-export function loadConfig(): Config {
+export function loadConfig(person = loadPerson()): Config {
+  if (person?.bookorbit) {
+    const b = person.bookorbit;
+    const url = process.env.BOOKORBIT_URL || b.url;
+    if (!url) fail('no BookOrbit URL: set "bookorbit.url" in person.json');
+    const name = person.name.trim().toLowerCase().split(/\s+/)[0];
+    return { url, people: { [name]: { userId: b.userId, libraryId: b.libraryId } }, preferredFormats: b.preferredFormats, only: person.name };
+  }
   const fs = require('node:fs');
   let cfg: Partial<Config> = {};
   try {
@@ -404,6 +413,7 @@ async function writeWatch(file: string, seen: Record<string, string>) {
 
 export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config = loadConfig()) {
   const { pos, opts } = parseArgs(argv);
+  if (cfg.only) lockFor(opts, cfg.only);
   const c = makeClient(cfg.url.replace(/\/+$/, ''), fetchImpl);
   const [cmd, ...rest] = pos;
 

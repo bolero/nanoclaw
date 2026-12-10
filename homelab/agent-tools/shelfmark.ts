@@ -21,9 +21,11 @@
  * user id>}}. $SHELFMARK_URL overrides the url. Output is JSON.
  */
 
+import { loadPerson, lockFor } from './person.ts';
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 type Kind = 'audiobook' | 'ebook';
-export type Config = { url: string; people: Record<string, number> };
+export type Config = { url: string; people: Record<string, number>; only?: string };
 
 const fail = (msg: string): never => {
   throw new Error(msg);
@@ -91,7 +93,14 @@ export function makeClient(base: string, fetchImpl: Fetch) {
 }
 type Client = ReturnType<typeof makeClient>;
 
-export function loadConfig(): Config {
+export function loadConfig(person = loadPerson()): Config {
+  if (person?.shelfmark) {
+    const s = person.shelfmark;
+    const url = process.env.SHELFMARK_URL || s.url;
+    if (!url) fail('no Shelfmark URL: set "shelfmark.url" in person.json');
+    const name = person.name.trim().toLowerCase().split(/\s+/)[0];
+    return { url, people: { [name]: s.userId }, only: person.name };
+  }
   const fs = require('node:fs');
   let cfg: Partial<Config> = {};
   try {
@@ -161,6 +170,7 @@ const STATE: Record<string, string> = {
 
 export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config = loadConfig()) {
   const { pos, opts } = parseArgs(argv);
+  if (cfg.only) lockFor(opts, cfg.only);
   const c = makeClient(cfg.url.replace(/\/+$/, ''), fetchImpl);
   const [cmd, ...rest] = pos;
 
