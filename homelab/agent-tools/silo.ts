@@ -61,14 +61,26 @@ export function describe(i: any) {
   };
 }
 
-export async function main(argv: string[], fetchImpl: Fetch = fetch, base = baseUrl()) {
+export async function main(argv: string[], fetchImpl: Fetch = fetch, base = baseUrl(), profile: string | undefined = loadPerson()?.silo?.profileId) {
   const { pos, opts } = parseArgs(argv);
   const [cmd, ...rest] = pos;
-  const get = async (path: string) => {
-    const res = await fetchImpl(`${base}/api/v2${path}`, { headers: { Accept: 'application/json' } });
+  let profileId: string | undefined;
+  const get = async (path: string, withProfile = true) => {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (withProfile) headers['X-Profile-Id'] = profileId ??= await pickProfile();
+    const res = await fetchImpl(`${base}/api/v2${path}`, { headers });
     if (res.status === 401 || res.status === 403) fail('Silo refused the request (not connected for this person yet)');
     if (!res.ok) fail(`Silo answered ${res.status}`);
     return res.json() as Promise<any>;
+  };
+  // An account key must name a profile; a profile-bound key acts as its own profile anyway.
+  // person.json silo.profileId wins; otherwise the account's primary profile.
+  const pickProfile = async (): Promise<string> => {
+    if (profile) return profile;
+    const r = await get('/profiles', false);
+    const list = ((r.items ?? r.profiles ?? (Array.isArray(r) ? r : [])) as any[]);
+    const p = list.find((x) => x.is_primary) ?? (list.length === 1 ? list[0] : undefined);
+    return p?.id ?? fail('Silo: this account has several profiles; set "silo.profileId" in person.json');
   };
   const section = async (kind: string) => {
     const r = await get('/home/sections?item_limit=12');

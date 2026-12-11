@@ -6,14 +6,17 @@ const BASE = 'http://silo.test';
 
 const fake = (routes: Record<string, any>, status = 200) => {
   const calls: string[] = [];
-  const f = async (url: string) => {
+  const profiles: (string | undefined)[] = [];
+  routes['/profiles'] ??= { items: [{ id: 'p-main', is_primary: true }, { id: 'p-other' }] };
+  const f = async (url: string, init?: RequestInit) => {
     const path = url.replace(`${BASE}/api/v2`, '');
     calls.push(path);
+    profiles.push((init?.headers as any)?.['X-Profile-Id']);
     if (status !== 200) return new Response('', { status });
     const key = path.split('?')[0];
     return new Response(JSON.stringify(routes[key] ?? {}), { status: key in routes ? 200 : 404 });
   };
-  return { f, calls };
+  return { f, calls, profiles };
 };
 
 group('silo', () => {
@@ -28,9 +31,20 @@ group('silo', () => {
     const { f, calls } = fake({ '/catalog': { items: [{ type: 'movie', title: 'Dune', year: 2021 }] } });
     const out: any = await main(['search', 'dune', '--type', 'movie'], f, BASE);
     expect(out.inLibrary).toBe(true);
-    expect(calls[0]).toContain('q=dune');
-    expect(calls[0]).toContain('type=movie');
-    expect(calls[0]).toContain('limit=10');
+    const q = calls.find((c) => c.startsWith('/catalog'))!;
+    expect(q).toContain('q=dune');
+    expect(q).toContain('type=movie');
+    expect(q).toContain('limit=10');
+  });
+
+  it('sends the primary profile, or the configured one', async () => {
+    const a = fake({ '/history': { items: [] } });
+    await main(['history'], a.f, BASE);
+    expect(a.profiles).toEqual([undefined, 'p-main']);
+    const b = fake({ '/history': { items: [] } });
+    await main(['history'], b.f, BASE, 'p-other');
+    expect(b.calls).toEqual(['/history?limit=15']);
+    expect(b.profiles).toEqual(['p-other']);
   });
 
   it('reads home sections and history; says when not connected', async () => {
