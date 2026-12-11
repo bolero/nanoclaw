@@ -331,10 +331,28 @@ export async function fetchFor(c: Client, req: any): Promise<Record<string, unkn
   }
 }
 
+/**
+ * The ISBN in a query, if the query is only an ISBN: a barcode read off a book ("978-0-316-...",
+ * "ISBN 0316381993"). Checks the check digit so a phone number or a year is not taken for one.
+ */
+export function isbnOf(q: string): string | null {
+  const d = q.replace(/^\s*isbn(-1[03])?:?/i, '').replace(/[\s-]/g, '').toUpperCase();
+  if (/^97[89]\d{10}$/.test(d)) {
+    const sum = [...d].reduce((a, ch, i) => a + Number(ch) * (i % 2 ? 3 : 1), 0);
+    return sum % 10 === 0 ? d : null;
+  }
+  if (/^\d{9}[\dX]$/.test(d)) {
+    const sum = [...d].reduce((a, ch, i) => a + (ch === 'X' ? 10 : Number(ch)) * (10 - i), 0);
+    return sum % 11 === 0 ? d : null;
+  }
+  return null;
+}
+
 async function search(c: Client, cfg: Config, q: string, opts: Record<string, string>) {
   const kind = (opts.kind ?? 'audiobook') as Kind;
   if (kind !== 'audiobook' && kind !== 'ebook') fail('--kind must be audiobook or ebook');
-  const qs = new URLSearchParams({ title: q, mediaKind: kind, resultsPerProvider: '5' });
+  const isbn = isbnOf(q);
+  const qs = new URLSearchParams(isbn ? { isbn, mediaKind: kind, resultsPerProvider: '5' } : { title: q, mediaKind: kind, resultsPerProvider: '5' });
   if (opts.author) qs.set('author', opts.author);
   const raw = await c.stream(`/metadata-fetch/stream?${qs}`, 25_000);
   const seen = new Set<string>();
@@ -373,6 +391,7 @@ async function search(c: Client, cfg: Config, q: string, opts: Record<string, st
     : [];
   return {
     query: q,
+    isbn: isbn ?? undefined,
     kind,
     for: person?.name,
     hiddenLookalikes: hidden || undefined,
@@ -424,7 +443,7 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
   switch (cmd) {
     case 'search': {
       const q = rest.join(' ').trim();
-      if (!q) fail('usage: search <title> [--author <name>] [--kind audiobook|ebook] [--for <first name>]');
+      if (!q) fail('usage: search <title or ISBN> [--author <name>] [--kind audiobook|ebook] [--for <first name>]');
       return search(c, cfg, q, opts);
     }
     case 'has': {

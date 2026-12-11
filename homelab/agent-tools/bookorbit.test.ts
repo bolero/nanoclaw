@@ -1,6 +1,6 @@
 import { describe as group, expect, it } from 'bun:test';
 
-import { type Config, cleanTitle, findPerson, lookalike, main, parseArgs, workPayload } from './bookorbit.ts';
+import { type Config, cleanTitle, findPerson, isbnOf, lookalike, main, parseArgs, workPayload } from './bookorbit.ts';
 
 type Call = { method: string; url: string; body?: any };
 
@@ -74,6 +74,23 @@ group('bookorbit tool', () => {
       seriesIndex: null,
       coverUrl: null,
     });
+  });
+
+  it('reads an ISBN off a barcode and checks its check digit', () => {
+    expect(isbnOf('978-0-316-38199-4')).toBe('9780316381994');
+    expect(isbnOf('ISBN 0-316-38199-3')).toBe('0316381993');
+    expect(isbnOf('080442957X')).toBe('080442957X');
+    expect(isbnOf('9780316381995')).toBeNull();
+    expect(isbnOf('2016')).toBeNull();
+    expect(isbnOf('wild robot')).toBeNull();
+  });
+
+  it('searches by ISBN when the query is one', async () => {
+    const { f, calls } = fake({ 'GET /metadata-fetch/stream': sse([`data: ${JSON.stringify(CAND)}`]), 'POST /book-requests/availability': [{}] });
+    const out: any = await main(['search', '978-0-316-38199-4', '--kind', 'ebook'], f, CFG);
+    expect(calls[0].url).toContain('isbn=9780316381994');
+    expect(calls[0].url).not.toContain('title=');
+    expect(out.isbn).toBe('9780316381994');
   });
 
   it('searches the stream, drops duplicates and other media, and annotates availability', async () => {
