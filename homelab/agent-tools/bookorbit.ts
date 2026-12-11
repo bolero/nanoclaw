@@ -491,6 +491,9 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
     }
     case 'reading': {
       if (!cfg.only) fail('reading works only in a personal assistant (its own BookOrbit key)');
+      const me = await c.get('/auth/me');
+      const own = findPerson(cfg, cfg.only);
+      if (me?.id !== own.userId) fail(`BookOrbit is not connected with ${cfg.only}'s own key yet, so their reading history is not available`);
       const take = Math.min(Math.max(Number(opts.take ?? 15) || 15, 1), 50);
       const qs = new URLSearchParams({ limit: String(take), offset: '0' });
       if (opts.search) qs.set('search', opts.search);
