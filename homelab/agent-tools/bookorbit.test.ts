@@ -459,4 +459,16 @@ group('has', () => {
     const none: any = await main(['has', 'Exit Strategy', '--for', 'jordan', '--author', 'Lee Child'], f, CFG);
     expect(none).toMatchObject({ found: false, books: [] });
   });
+  it('reads the person\'s own history only in person mode', async () => {
+    const seen: string[] = [];
+    const f = async (url: string) => {
+      seen.push(url);
+      return new Response(JSON.stringify({ total: 1, items: [{ title: 'Lethal Prey', authors: ['John Sandford'], seriesName: 'Prey', seriesIndex: '35', outcome: 'completed', endedOn: '2026-11-19' }] }));
+    };
+    const cfg = { url: 'http://bo.test', people: { Pat: { userId: 1, libraryId: 1 } }, only: 'Pat' } as any;
+    const out: any = await main(['reading', '--search', 'prey'], f as any, cfg);
+    expect(out.reads[0]).toMatchObject({ title: 'Lethal Prey', series: 'Prey #35', finished: '2026-11-19' });
+    expect(seen[0]).toContain('/reading-history?limit=15&offset=0&search=prey');
+    await expect(main(['reading'], f as any, { ...cfg, only: undefined })).rejects.toThrow(/personal assistant/);
+  });
 });

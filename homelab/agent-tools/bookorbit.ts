@@ -10,6 +10,8 @@
  *   bun bookorbit.ts has <title...> [--author <name>] [--for <first name>]   what the family libraries
  *                                                already hold (all libraries, or that person's)
  *   bun bookorbit.ts request <provider> <providerId> --for <first name> --kind audiobook|ebook|both
+ *   bun bookorbit.ts reading [--search <words>] [--take 15]   this person's own reading history
+ *                                                (personal assistants only: needs their own key)
  *   bun bookorbit.ts pending                     requests waiting for a parent
  *   bun bookorbit.ts recent [--take 10]          latest requests and where they are
  *   bun bookorbit.ts approve <requestId>         only when a parent asks
@@ -487,6 +489,25 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
       const r = await c.post('/book-requests', { ...work, mediaKind: only, targetLibraryId: person.libraryId, preferredFormats: prefs(cfg, only) });
       return { done: true, ...(await settle(r)), alreadyInLibrary: have.length ? have : undefined, note: alreadyHas, libraryCheck };
     }
+    case 'reading': {
+      if (!cfg.only) fail('reading works only in a personal assistant (its own BookOrbit key)');
+      const take = Math.min(Math.max(Number(opts.take ?? 15) || 15, 1), 50);
+      const qs = new URLSearchParams({ limit: String(take), offset: '0' });
+      if (opts.search) qs.set('search', opts.search);
+      const res = await c.get(`/reading-history?${qs}`);
+      const reads = ((res.items ?? []) as any[]).map((r) => ({
+        title: r.title,
+        authors: (r.authors ?? []).join(', ') || undefined,
+        series: r.seriesName ? `${r.seriesName}${r.seriesIndex ? ` #${r.seriesIndex}` : ''}` : undefined,
+        format: r.format ?? undefined,
+        outcome: r.outcome,
+        started: r.startedOn ?? undefined,
+        finished: r.endedOn ?? undefined,
+        progress: r.progressPercent != null ? `${Math.round(r.progressPercent)}%` : undefined,
+        rating: r.rating ?? undefined,
+      }));
+      return { total: res.total ?? reads.length, reads, note: 'only what BookOrbit tracked (its reader, Kobo, KOReader); books read elsewhere are missing' };
+    }
     case 'pending': {
       const res = await c.get('/admin/book-requests?status=pending&limit=20&sortBy=createdAt&sortDir=desc');
       return { pending: (res.items ?? []).map(describe) };
@@ -598,7 +619,7 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
       return { wakeAgent: finished.length > 0, data: { finished } };
     }
     default:
-      return fail('usage: search | has | request | pending | recent | approve | decline | cancel | releases | grab | link | watch (see the header of bookorbit.ts)');
+      return fail('usage: search | has | request | reading | pending | recent | approve | decline | cancel | releases | grab | link | watch (see the header of bookorbit.ts)');
   }
 }
 
