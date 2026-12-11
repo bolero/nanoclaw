@@ -81,10 +81,10 @@ function load(f: string): State {
   }
 }
 
-function save(f: string, s: State) {
+function save(f: string, s: State, now = Date.now()) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
   // keep closed items for a week, for `list --all`
-  const cutoff = Date.now() - 7 * 1440 * MIN;
+  const cutoff = now - 7 * 1440 * MIN;
   s.items = s.items.filter((i) => i.status === 'open' || Date.parse(i.next) > cutoff);
   fs.writeFileSync(f, JSON.stringify(s, null, 1));
 }
@@ -153,7 +153,7 @@ export async function main(argv: string[], check: RunCheck = runCheck) {
         status: 'open',
       };
       s.items.push(it);
-      save(f, s);
+      save(f, s, now);
       return { added: view(it, now) };
     }
     case 'list': {
@@ -166,14 +166,14 @@ export async function main(argv: string[], check: RunCheck = runCheck) {
       it.status = cmd === 'done' ? 'done' : 'dropped';
       it.outcome = opts.note ?? it.outcome;
       it.next = iso(now);
-      save(f, s);
+      save(f, s, now);
       return { closed: view(it, now) };
     }
     case 'later': {
       const it = find(s, rest[0]);
       if (it.status !== 'open') fail(`follow-up #${it.id} is already ${it.status}`);
       it.next = iso(now + minutes(opts.in, it.every) * MIN);
-      save(f, s);
+      save(f, s, now);
       return { next: view(it, now) };
     }
     case 'watch': {
@@ -204,7 +204,7 @@ export async function main(argv: string[], check: RunCheck = runCheck) {
           it.giveUpAt = iso(now + it.giveUp * MIN);
         }
       }
-      save(f, s);
+      save(f, s, now);
       return { wakeAgent: report.length > 0, data: { items: report } };
     }
     default:
