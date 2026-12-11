@@ -418,6 +418,8 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
   if (cfg.only) lockFor(opts, cfg.only);
   const c = makeClient(cfg.url.replace(/\/+$/, ''), fetchImpl);
   const [cmd, ...rest] = pos;
+  // A personal assistant lists only its own person's requests (their account can manage everyone's).
+  const mine = cfg.only ? `&requesterUserId=${findPerson(cfg, cfg.only).userId}` : '';
 
   switch (cmd) {
     case 'search': {
@@ -512,12 +514,12 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
       return { total: res.total ?? reads.length, reads, note: 'only what BookOrbit tracked (its reader, Kobo, KOReader); books read elsewhere are missing' };
     }
     case 'pending': {
-      const res = await c.get('/admin/book-requests?status=pending&limit=20&sortBy=createdAt&sortDir=desc');
+      const res = await c.get(`/admin/book-requests?status=pending&limit=20&sortBy=createdAt&sortDir=desc${mine}`);
       return { pending: (res.items ?? []).map(describe) };
     }
     case 'recent': {
       const take = Math.min(Math.max(Number(opts.take ?? 10) || 10, 1), 30);
-      const res = await c.get(`/admin/book-requests?limit=${take}&sortBy=createdAt&sortDir=desc`);
+      const res = await c.get(`/admin/book-requests?limit=${take}&sortBy=createdAt&sortDir=desc${mine}`);
       return { recent: (res.items ?? []).map(describe) };
     }
     case 'approve':
@@ -607,7 +609,7 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
     case 'watch': {
       const file = watchFile(opts);
       const prev = await readWatch(file);
-      const res = await c.get('/admin/book-requests?limit=30&sortBy=createdAt&sortDir=desc');
+      const res = await c.get(`/admin/book-requests?limit=30&sortBy=createdAt&sortDir=desc${mine}`);
       const seen: Record<string, string> = { ...(prev ?? {}) };
       const finished: any[] = [];
       for (const r of res.items ?? []) {

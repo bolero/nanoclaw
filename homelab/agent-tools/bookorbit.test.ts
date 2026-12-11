@@ -475,4 +475,14 @@ group('has', () => {
     await expect(main(['reading'], f as any, cfg)).rejects.toThrow(/own key yet/);
     await expect(main(['reading'], f as any, { ...cfg, only: undefined })).rejects.toThrow(/personal assistant/);
   });
+  it('lists only the person\'s own requests in person mode', async () => {
+    const seen: string[] = [];
+    const f = async (url: string) => (seen.push(url), new Response(JSON.stringify({ items: [] })));
+    const cfg = { url: 'http://bo.test', people: { Pat: { userId: 4, libraryId: 11 } }, only: 'Pat' } as any;
+    await main(['recent'], f as any, cfg);
+    await main(['pending'], f as any, cfg);
+    expect(seen.every((u) => u.includes('requesterUserId=4'))).toBe(true);
+    await main(['recent'], f as any, { ...cfg, only: undefined });
+    expect(seen[2]).not.toContain('requesterUserId');
+  });
 });
