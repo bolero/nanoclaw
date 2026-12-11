@@ -171,6 +171,22 @@ describe('app channel', () => {
     expect((await api(bob, 'GET', '/v1/conversations/app%3Aalex/messages')).status).toBe(404);
   });
 
+  it('tags voice-mode messages for the agent but stores them as said', async () => {
+    const res = await api(alex, 'POST', '/v1/conversations/app%3Aalex/messages', {
+      text: 'when is swim practice',
+      clientId: 'v1',
+      voice: true,
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.message.text).toBe('when is swim practice');
+    const content = inbound.at(-1)!.message.content as Record<string, any>;
+    expect(content.text).toBe('[voice] when is swim practice');
+
+    // Without the flag the agent gets the plain text.
+    await api(alex, 'POST', '/v1/conversations/app%3Aalex/messages', { text: 'typed', clientId: 'v2' });
+    expect((inbound.at(-1)!.message.content as Record<string, any>).text).toBe('typed');
+  });
+
   it('stores outbound messages and files for sync, and streams them over SSE', async () => {
     const controller = new AbortController();
     const sse = await fetch(`${base}/v1/events`, {

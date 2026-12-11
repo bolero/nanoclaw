@@ -10,7 +10,7 @@
  *   GET  /v1/me                           → { user, device }
  *   GET  /v1/conversations                → { conversations: [...] }
  *   GET  /v1/conversations/:id/messages   ?before=<iso>&limit= → { messages } (newest first)
- *   POST /v1/conversations/:id/messages   { text, clientId?, attachments?: [{ name, mimeType, data(base64) }] }
+ *   POST /v1/conversations/:id/messages   { text, clientId?, voice?, attachments?: [{ name, mimeType, data(base64) }] }
  *   GET  /v1/feed                         ?before=<iso>&limit= → { needsYou, messages }
  *   GET  /v1/sync                         ?after=<rev>&limit= → { messages, rev, more }
  *   POST /v1/actions                      { messageId, value } → { message }
@@ -289,7 +289,10 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
         if (!text.trim() && attachments.length === 0) throw new HttpError(400, 'empty message');
         const clientId =
           typeof body.clientId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.clientId) ? body.clientId : null;
-        const message = await deps.sendInbound(device, conversationId, text, attachments, clientId);
+        // Voice mode: the person hears the reply instead of reading it. The chat shows their words as said;
+        // the agent sees a [voice] tag (app-formatting skill: short, plain, speakable).
+        const agentText = body.voice === true && text.trim() ? `[voice] ${text}` : undefined;
+        const message = await deps.sendInbound(device, conversationId, text, attachments, clientId, agentText);
         return json(res, 200, { message });
       }
     }

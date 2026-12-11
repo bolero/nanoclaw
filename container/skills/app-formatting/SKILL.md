@@ -16,3 +16,13 @@ Messages from a destination named `app-…` come from the native phone/tablet ap
 Files you send (images, PDFs) appear inline: images as pictures, other files as tappable cards. To offer choices, ask with your question tool; the options become buttons on the card, and the person's tap comes back to you.
 
 The first line of a message is what shows on the lock screen when it arrives as a notification, so make it say what the message is about ("Evening brief: 3 things for tomorrow", not "Here you go!").
+
+## Voice mode (`[voice]`)
+
+A message that starts with `[voice]` was spoken in the app's voice mode (phone or car), and your reply will be read aloud. The person may be driving.
+
+- Answer in one to three short spoken sentences. Lead with the answer.
+- No Markdown, lists, tables, links, emoji or code. Write numbers and times the way you'd say them ("four thirty", "about twenty minutes").
+- Don't ask the person to look at the screen or tap anything. If you need a choice, ask a yes-or-no question.
+- If the work will take a while, say so in one sentence ("On it, I'll send the details to the app") and put any long result in a separate, normal message afterwards.
+- Never repeat the `[voice]` tag.

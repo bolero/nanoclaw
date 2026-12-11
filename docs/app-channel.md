@@ -74,7 +74,7 @@ All routes are under `/v1`; everything except `health` and `pair` needs `Authori
 | `GET /me` | user and device |
 | `GET /conversations` | the caller's conversations, their agents (name, colour, avatar URL) and last message |
 | `GET /conversations/:id/messages?before=<iso>&limit=` | page of one conversation, newest first |
-| `POST /conversations/:id/messages` `{text, clientId?, attachments?: [{name, mimeType, data}]}` | send; base64 attachments, 30 MB body cap; `clientId` makes retries idempotent |
+| `POST /conversations/:id/messages` `{text, clientId?, voice?, attachments?: [{name, mimeType, data}]}` | send; base64 attachments, 30 MB body cap; `clientId` makes retries idempotent; `voice: true` (spoken in voice mode) shows the text as sent but gives the agent `[voice] <text>`, so the `app-formatting` skill answers short and speakable |
 | `GET /feed?before=&limit=` | `{needsYou, messages}`: open cards plus agent messages across all conversations |
 | `GET /sync?after=<rev>&limit=` | every message created or changed after `rev`, for the offline cache |
 | `POST /actions` `{messageId, value}` | answer a card (approval or agent question); 403 for an owner-only card from a device with no app topic |
