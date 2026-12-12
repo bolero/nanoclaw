@@ -15,6 +15,7 @@ import {
   CalendarReader,
   collectAlerts,
   collectServices,
+  gatusLive,
   collectScheduledTasks,
   collectTasks,
   mcpCall,
@@ -349,11 +350,42 @@ describe('Ops', () => {
     db.close();
     const s = collectAlerts(file, new Date('2026-11-13T12:00:00Z'));
     expect(s).toMatchObject({
-      summary: '2 in the last 24 h',
+      summary: '2 in the last 24 h, all recovered',
       rows: [
         { title: 'plex', status: 'ok', detail: 'resolved · suppressed' },
-        { title: 'plex', status: 'bad', detail: 'triggered' },
+        { title: 'plex', status: 'ok', detail: 'triggered · recovered since' },
       ],
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('clears a triggered alert once Gatus says the endpoint is up again', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dash-alerts-'));
+    const file = path.join(dir, 'alerts.db');
+    const db = new Database(file);
+    db.exec(`CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, endpoint TEXT NOT NULL, grp TEXT,
+      status TEXT NOT NULL, description TEXT, url TEXT, outcome TEXT NOT NULL)`);
+    const ins = db.prepare('INSERT INTO alerts (ts, endpoint, status, outcome) VALUES (?, ?, ?, ?)');
+    ins.run('2026-11-13T09:00:00.000Z', 'Time Machine', 'triggered', 'sent');
+    ins.run('2026-11-13T10:00:00.000Z', 'Forgejo', 'triggered', 'sent');
+    ins.run('2026-11-13T10:30:00.000Z', 'backup-report', 'triggered', 'sent');
+    db.close();
+    const live = gatusLive([
+      { name: 'Forgejo', results: [{ success: false, timestamp: 'a' }, { success: true, timestamp: 'b' }] },
+      { name: 'Time Machine', results: [{ success: false, timestamp: 'c' }] },
+    ]);
+    const s = collectAlerts(file, new Date('2026-11-13T12:00:00Z'), live);
+    expect(s).toMatchObject({
+      summary: '3 in the last 24 h, 2 still open',
+      rows: [
+        { title: 'backup-report', status: 'bad' }, // Gatus does not check it: only a resolve clears it
+        { title: 'Forgejo', status: 'ok', detail: 'triggered · recovered, Gatus up now' },
+        { title: 'Time Machine', status: 'bad' },
+      ],
+    });
+    // Without a Gatus reading, nothing is assumed recovered.
+    expect(collectAlerts(file, new Date('2026-11-13T12:00:00Z'), null)).toMatchObject({
+      summary: '3 in the last 24 h, 3 still open',
     });
     fs.rmSync(dir, { recursive: true, force: true });
   });

@@ -692,14 +692,30 @@ interface GatusStatus {
   results?: Array<{ success: boolean; timestamp: string }>;
 }
 
-export async function collectServices(gatusUrl: string | undefined, fetchFn = fetch): Promise<Section> {
-  const section: Section = { id: 'services', kind: 'rows', title: 'Services' };
-  if (!gatusUrl) return { ...section, error: 'no Gatus URL configured' };
+/** What Gatus says right now: every endpoint name it checks, and the ones whose latest check failed. */
+export interface GatusLive {
+  checked: Set<string>;
+  failing: Set<string>;
+}
+
+export async function fetchGatus(gatusUrl: string, fetchFn = fetch): Promise<GatusStatus[]> {
   const res = await fetchFn(`${gatusUrl}/api/v1/endpoints/statuses?page=1&pageSize=500`, {
     signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) return { ...section, error: `Gatus ${res.status}` };
-  const list = (await res.json()) as GatusStatus[];
+  if (!res.ok) throw new Error(`Gatus ${res.status}`);
+  return (await res.json()) as GatusStatus[];
+}
+
+export function gatusLive(list: GatusStatus[]): GatusLive {
+  const withResult = list.filter((s) => s.results?.length);
+  return {
+    checked: new Set(withResult.map((s) => s.name)),
+    failing: new Set(withResult.filter((s) => !s.results![s.results!.length - 1]!.success).map((s) => s.name)),
+  };
+}
+
+export function servicesSection(list: GatusStatus[]): Section {
+  const section: Section = { id: 'services', kind: 'rows', title: 'Services' };
   const withResult = list.filter((s) => s.results?.length);
   const failing = withResult.filter((s) => !s.results![s.results!.length - 1]!.success);
   return {
@@ -718,7 +734,24 @@ export async function collectServices(gatusUrl: string | undefined, fetchFn = fe
   };
 }
 
-export function collectAlerts(dbFile: string, now = new Date()): Section {
+export async function collectServices(gatusUrl: string | undefined, fetchFn = fetch): Promise<Section> {
+  const section: Section = { id: 'services', kind: 'rows', title: 'Services' };
+  if (!gatusUrl) return { ...section, error: 'no Gatus URL configured' };
+  try {
+    return servicesSection(await fetchGatus(gatusUrl, fetchFn));
+  } catch (e) {
+    return { ...section, error: friendlyError(e) };
+  }
+}
+
+/**
+ * Alerts from the last 24 h. Only an endpoint's newest alert can still be open, and a "triggered"
+ * alert counts as open only until something confirms recovery: a later resolved/ok alert, or
+ * (when `live` is given) Gatus's own latest check passing now. Gatus often sends no "resolved"
+ * for short blips, so without the live check a 30-second restart would stay red for a day.
+ * An endpoint Gatus does not check (Time Machine via push, backup reports) stays open until resolved.
+ */
+export function collectAlerts(dbFile: string, now = new Date(), live?: GatusLive | null): Section {
   const section: Section = { id: 'alerts', kind: 'rows', title: 'Alerts, last 24 h' };
   if (!fs.existsSync(dbFile)) return { ...section, error: 'no alerts database' };
   const db = new Database(dbFile, { readonly: true, fileMustExist: true });
@@ -738,18 +771,35 @@ export function collectAlerts(dbFile: string, now = new Date()): Section {
       description: string | null;
       outcome: string;
     }>;
-    return {
-      ...section,
-      summary: recent.length ? `${recent.length} in the last 24 h` : 'None in the last 24 h',
-      rows: recent.map((a) => ({
+    const seen = new Set<string>();
+    let open = 0;
+    const rows = recent.map((a) => {
+      const newest = !seen.has(a.endpoint);
+      seen.add(a.endpoint);
+      let note = '';
+      let bad = false;
+      if (a.status === 'triggered') {
+        if (!newest) note = 'recovered since';
+        else if (live?.checked.has(a.endpoint) && !live.failing.has(a.endpoint)) note = 'recovered, Gatus up now';
+        else bad = true;
+      }
+      if (bad) open++;
+      return {
         title: a.endpoint,
-        detail: [a.status, a.outcome === 'sent' ? '' : a.outcome, a.description]
+        detail: [a.status, a.outcome === 'sent' ? '' : a.outcome, note, a.description]
           .filter(Boolean)
           .join(' · ')
           .slice(0, 200),
-        status: a.status === 'resolved' ? ('ok' as const) : ('bad' as const),
+        status: bad ? ('bad' as const) : ('ok' as const),
         time: a.ts,
-      })),
+      };
+    });
+    return {
+      ...section,
+      summary: recent.length
+        ? `${recent.length} in the last 24 h${open ? `, ${open} still open` : ', all recovered'}`
+        : 'None in the last 24 h',
+      rows,
     };
   } finally {
     db.close();
@@ -1193,15 +1243,19 @@ export async function buildDashboard(opts: {
   const d = opts.cfg.dashboard;
   if (!d) throw new Error('home.yaml has no dashboard section');
   const fetchFn = opts.fetchFn ?? fetch;
+  // One Gatus read feeds both the Services section and the alert recovery check.
+  const gatus = d.gatus_url ? fetchGatus(d.gatus_url, fetchFn) : Promise.reject(new Error('no Gatus URL configured'));
+  gatus.catch(() => {});
   const [weather, events, services, approvals, tasks, feedback] = await Promise.all([
     guard('weather', 'Weather', 'weather', () => collectWeather(d.weather, fetchFn)),
     guard('events', 'Calendar', 'events', () => collectEvents(opts.cfg, opts.reader, opts.tz, opts.now)),
-    guard('services', 'Services', 'rows', () => collectServices(d.gatus_url, fetchFn)),
+    guard('services', 'Services', 'rows', async () => servicesSection(await gatus)),
     guard('approvals', 'Pending approvals', 'rows', () => collectApprovals(opts.ncl)),
     guard('tasks', 'Scheduled tasks', 'rows', () => collectScheduledTasks(opts.ncl, opts.tz, opts.readLog)),
     guard('feedback', 'Suggestions, last 7 days', 'rows', () => collectFeedback(opts.ncl)),
   ]);
-  const alerts = await guard('alerts', 'Alerts, last 24 h', 'rows', () => collectAlerts(opts.alertsDb, opts.now));
+  const live = await gatus.then(gatusLive, () => null);
+  const alerts = await guard('alerts', 'Alerts, last 24 h', 'rows', () => collectAlerts(opts.alertsDb, opts.now, live));
   const listNames = new Map(opts.cfg.reminders.lists.map((l) => [l.id, l.name]));
   // Today is per person: weather, that person's calendars and tasks, plus the family sections they share.
   const listName = (id: string) => opts.cfg.reminders.lists.find((l) => l.id === id)?.name ?? id;
