@@ -898,4 +898,29 @@ describe('deliverSessionMessages — agent questions', () => {
     // The body is stored too, so the answered card can keep it.
     expect((await getPendingQuestion('q-1'))?.question).toBe('Which?');
   });
+
+  it('fails a question card with no chat instead of dropping it, and stores no pending question', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    const question = { type: 'ask_question', questionId: 'q-lost', title: 'Pick', question: 'Which?', options: ['A'] };
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, content) VALUES ('out-lost', datetime('now'), 'chat-sdk', ?)`,
+    ).run(JSON.stringify(question));
+    db.close();
+
+    let calls = 0;
+    setDeliveryAdapter({
+      async deliver() {
+        calls++;
+        return 'never';
+      },
+    });
+
+    for (let i = 0; i < 3; i++) await deliverSessionMessages(session);
+    expect(calls).toBe(0);
+    expect(await getPendingQuestion('q-lost')).toBeUndefined();
+    const delivered = await withMailboxSession('ag-1', session.id, (mailbox) => mailbox.getDeliveredIds());
+    expect(delivered.has('out-lost')).toBe(true);
+  });
 });

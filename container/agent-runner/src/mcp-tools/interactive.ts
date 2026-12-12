@@ -12,6 +12,7 @@ import { getDeliveryStatus, writeMessageOut } from '../db/messages-out.js';
 import { getSessionRouting, resolveDestinationThread } from '../db/session-routing.js';
 import { getCurrentReplyRoute } from '../db/session-state.js';
 import { cardProblems } from './card-parts.js';
+import { destinationList, resolveRouting } from './core.js';
 import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
@@ -187,6 +188,11 @@ export const askUserQuestion: McpToolDefinition = {
           description: 'Options for the user to choose from (string or {label, selectedLabel?, value?})',
         },
         timeout: { type: 'number', description: 'Timeout in seconds (default: 300)' },
+        to: {
+          type: 'string',
+          description:
+            'Channel destination to ask in (e.g. "family"). Default: the chat this session answers. Required in a scheduled-task run, which has no chat of its own.',
+        },
       },
       required: ['title', 'question', 'options'],
     },
@@ -217,8 +223,28 @@ export const askUserQuestion: McpToolDefinition = {
       };
     });
 
+    // A card needs a chat to land in. A task run has none of its own, so it
+    // must name a channel destination; without one the host would drop the
+    // card and this call would wait out its whole timeout for nothing.
+    const to = args.to as string | undefined;
+    let r: { channel_type: string | null; platform_id: string | null; thread_id: string | null };
+    if (to) {
+      const dest = resolveRouting(to);
+      if ('error' in dest) return err(dest.error);
+      if (dest.channel_type === 'agent') {
+        return err(`"${to}" is an agent, not a chat. Ask a person in a channel destination: ${destinationList()}`);
+      }
+      r = dest;
+    } else {
+      r = routing();
+      if (!r.channel_type || !r.platform_id) {
+        return err(
+          `This session has no chat to show the card in (scheduled task run). Pass "to" with a channel destination: ${destinationList()}`,
+        );
+      }
+    }
+
     const questionId = generateId();
-    const r = routing();
 
     // Write question card to outbound.db
     await writeMessageOut({

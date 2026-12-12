@@ -668,6 +668,13 @@ async function deliverMessage(
     deliverInstance = mg.instance;
   }
 
+  // A question card with no chat to land in can never be answered. Fail it
+  // (retry → markDeliveryFailed) so the asking tool stops waiting, instead of
+  // persisting a pending question nobody will see.
+  if (content.type === 'ask_question' && (!msg.channelType || !msg.platformId)) {
+    throw new Error(`question card ${msg.id} has no channel to deliver to`);
+  }
+
   // Track pending questions for ask_user_question flow.
   // Guarded: without the interactive module, `pending_questions` doesn't
   // exist and we skip persistence — the card still delivers to the user,

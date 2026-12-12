@@ -5,7 +5,11 @@ import { getUndeliveredMessages } from '../db/messages-out.js';
 import { findQuestionResponse } from '../db/messages-in.js';
 import { askUserQuestion, LINK_ACTION_SCHEMA, MAX_CARD_QUESTION_LENGTH, sendCard } from './interactive.js';
 
-beforeEach(() => initTestSessionDb());
+beforeEach(() => {
+  initTestSessionDb();
+  // Every card needs a chat; tests that cover a session without one reseed.
+  seedBoundThread('slack', 'C123', null);
+});
 afterEach(() => closeSessionDb());
 
 describe('ask_user_question cancellation', () => {
@@ -493,7 +497,7 @@ function seedBoundThread(channelType: string, platformId: string, threadId: stri
     id INTEGER PRIMARY KEY CHECK (id = 1),
     channel_type TEXT, platform_id TEXT, thread_id TEXT
   )`);
-  db.prepare('INSERT INTO session_routing (id, channel_type, platform_id, thread_id) VALUES (1, ?, ?, ?)').run(
+  db.prepare('INSERT OR REPLACE INTO session_routing (id, channel_type, platform_id, thread_id) VALUES (1, ?, ?, ?)').run(
     channelType,
     platformId,
     threadId,
@@ -600,5 +604,58 @@ describe('ask_user_question / send_card — thread of the chat being answered', 
     seedBoundThread('slack', 'C123', 'T-bound');
 
     expect(await sendBoth()).toEqual(['T-bound', 'T-bound']);
+  });
+});
+
+// ── Scheduled-task runs have no chat of their own ──
+// The card must name a channel destination, or be refused at once: an
+// unroutable card was dropped by the host and the call waited out its timeout.
+
+function seedDestination(name: string, type: 'channel' | 'agent', channelType: string | null, platformId: string | null) {
+  getInboundDb()
+    .prepare(
+      `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(name, name, type, channelType, platformId, type === 'agent' ? 'ag-other' : null);
+}
+
+describe('ask_user_question in a task run', () => {
+  beforeEach(() => {
+    getInboundDb()
+      .prepare('INSERT OR REPLACE INTO session_routing (id, channel_type, platform_id, thread_id) VALUES (1, ?, ?, ?)')
+      .run(null, null, 'system:tasks:school-mail-fe66');
+    seedDestination('family', 'channel', 'app', 'app:family');
+    seedDestination('worker', 'agent', null, null);
+  });
+
+  it('refuses at once without "to", naming the destinations, and publishes nothing', async () => {
+    const result = await askUserQuestion.handler({ title: 'T', question: 'Q?', options: ['yes'] });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('no chat');
+    expect(result.content[0].text).toContain('family');
+    expect(getUndeliveredMessages()).toHaveLength(0);
+  });
+
+  it('routes the card to a named channel destination', async () => {
+    const pending = askUserQuestion.handler({ title: 'T', question: 'Q?', options: ['yes'], to: 'family', timeout: 10 });
+    while (getUndeliveredMessages().length < 1) await Bun.sleep(5);
+    const card = getUndeliveredMessages()[0];
+    expect(card.channel_type).toBe('app');
+    expect(card.platform_id).toBe('app:family');
+    hostSeq += 2;
+    getInboundDb()
+      .prepare(
+        `INSERT INTO messages_in (id, seq, kind, timestamp, status, platform_id, channel_type, thread_id, content)
+         VALUES (?, ?, 'system', ?, 'pending', 'app:family', 'app', NULL, ?)`,
+      )
+      .run('resp-task', hostSeq, new Date().toISOString(), JSON.stringify({ questionId: JSON.parse(card.content).questionId, selectedOption: 'yes' }));
+    expect((await pending).content[0].text).toBe('yes');
+  });
+
+  it('refuses an unknown or agent destination', async () => {
+    expect((await askUserQuestion.handler({ title: 'T', question: 'Q?', options: ['yes'], to: 'nope' })).content[0].text).toContain('Unknown destination');
+    expect((await askUserQuestion.handler({ title: 'T', question: 'Q?', options: ['yes'], to: 'worker' })).content[0].text).toContain('is an agent');
+    expect(getUndeliveredMessages()).toHaveLength(0);
   });
 });
