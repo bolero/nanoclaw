@@ -195,8 +195,8 @@ person. `ncl app watch add` (host only) writes a line directly; `ncl app watch r
 ## Rich cards
 
 An agent can send a structured card the app draws natively (`src/channels/app/rich.ts`), as a fenced block in its
-message: ```` ```bono-card ```` with a JSON object. Text outside the fence is the fallback (push preview when the card
-has none, older apps); the app shows the card instead of it. Host jobs pass `--card '<json>'` to `ncl app notify`.
+message: ```` ```bono-card ```` with a JSON object. The host stores the text outside the fence plus a Markdown copy of
+the card (`richToMarkdown`) as the message text, for apps that can't draw cards; the app shows the card instead. Host jobs pass `--card '<json>'` to `ncl app notify`.
 
 ```
 { id?, kind?, subtitle?, badge?: {text, tint?}, title, summary?, date?: {weekday, day, month}, subject?,

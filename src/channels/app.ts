@@ -67,7 +67,7 @@ import {
   writeStreamMode,
 } from './app/streams.js';
 import { getAppStore, setAppDeliver, setAppPublisher } from './app/instance.js';
-import { extractRichCard, validateRichCard, type RichAction, type RichCard } from './app/rich.js';
+import { extractRichCard, richToMarkdown, validateRichCard, type RichAction, type RichCard } from './app/rich.js';
 import {
   ApnsClient,
   decidePush,
@@ -702,7 +702,8 @@ export function createAppAdapter(
       const carded = extractRichCard(tagged.text);
       const rich: RichCard | null = carded.rich ?? (content.rich ? validateRichCard(content.rich) : null);
       const listed = extractItems(carded.text);
-      let text = listed.text;
+      // Apps that draw cards ignore the text; everything else (older builds, watch, history) gets a full copy.
+      let text = rich ? [listed.text, richToMarkdown(rich)].filter(Boolean).join('\n\n') : listed.text;
       const items = listed.items ?? (Array.isArray(content.items) ? validateItems(content.items) : null);
       if (content.type === 'ask_question') {
         if (

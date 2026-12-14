@@ -371,7 +371,8 @@ describe('app channel', () => {
         actions: [{ id: 'patch', label: 'Patch vps-01', style: 'primary', message: 'Apply updates on vps-01' }],
       })}\n\`\`\``;
     const first = await adapter.deliver('app:alex', null, { kind: 'chat', content: { text: card('reboot needed') } });
-    expect(store.getMessage(first!)).toMatchObject({ text: 'Patch report.', rich: { title: 'vps-01: reboot needed' } });
+    expect(store.getMessage(first!)).toMatchObject({ rich: { title: 'vps-01: reboot needed' } });
+    expect(store.getMessage(first!)!.text).toBe('Patch report.\n\n**vps-01: reboot needed**\n\n25 updates');
     const second = await adapter.deliver('app:alex', null, { kind: 'chat', content: { text: card('up to date') } });
     expect(second).toBe(first);
     expect(store.getMessage(first!)!.rich!.title).toBe('vps-01: up to date');

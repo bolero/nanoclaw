@@ -271,3 +271,58 @@ export function richActions(card: RichCard): RichAction[] {
   for (const b of card.blocks) if (b.type === 'row' && b.action) out.push(b.action);
   return out;
 }
+
+function cellText(c: string | { text: string }): string {
+  return typeof c === 'string' ? c : c.text;
+}
+
+/**
+ * A plain Markdown copy of a card, stored as the message text so apps that can't draw cards (older builds, the
+ * watch, previews, the agent's own history) still get the whole content.
+ */
+export function richToMarkdown(card: RichCard): string {
+  const out: string[] = [];
+  if (card.subtitle) out.push(`_${card.subtitle}_`);
+  const date = card.date ? `${card.date.weekday} ${card.date.month} ${card.date.day}: ` : '';
+  out.push(`**${date}${card.title}**`);
+  if (card.summary) out.push(card.summary);
+  for (const b of card.blocks) {
+    switch (b.type) {
+      case 'text':
+        out.push(b.text);
+        break;
+      case 'metrics':
+        out.push(b.items.map((i) => `${i.value} ${i.label}`).join(' · '));
+        break;
+      case 'fields':
+        out.push(b.items.map((i) => `- ${i.label}: ${i.value}`).join('\n'));
+        break;
+      case 'list': {
+        const mark = b.style === 'done' ? '✓ ' : b.style === 'check' ? '☐ ' : '';
+        const lines = b.items.map(
+          (i) => `- ${mark}${i.text}${i.trailing ? ` (${i.trailing})` : ''}${i.detail ? ` — ${i.detail}` : ''}`,
+        );
+        out.push([b.title ? `**${b.title}**` : '', ...lines].filter(Boolean).join('\n'));
+        break;
+      }
+      case 'chips':
+        out.push(`${b.title ? `**${b.title}:** ` : ''}${b.items.map((i) => i.text).join(' · ')}`);
+        break;
+      case 'note':
+        out.push(`> ${b.text}`);
+        break;
+      case 'row':
+        out.push(`**${b.text}**${b.detail ? ` — ${b.detail}` : ''}`);
+        break;
+      case 'timeline':
+        out.push(
+          [b.title ? `**${b.title}**` : '', ...b.items.map((i) => `- ${i.when}: ${i.what}`)].filter(Boolean).join('\n'),
+        );
+        break;
+      case 'table':
+        out.push(b.rows.map((r) => `- ${r.map(cellText).filter(Boolean).join(' · ')}`).join('\n'));
+        break;
+    }
+  }
+  return out.join('\n\n');
+}
