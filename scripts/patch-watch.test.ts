@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { compose, evaluate, parseReport, type Report, type Result } from './patch-watch.js';
+import { card, compose, evaluate, parseReport, type Report, type Result } from './patch-watch.js';
 
 const rep = (o: Partial<Report> = {}): Report => ({
   host: 'h',
@@ -88,5 +88,45 @@ describe('compose', () => {
   it('sends nothing on a quiet weekday and a summary on Sunday', () => {
     expect(compose([], ['a: up to date'], false)).toBeNull();
     expect(compose([], ['a: up to date'], true)).toContain('weekly summary');
+  });
+});
+
+describe('card', () => {
+  const rep = (host: string, o: Partial<Report>): Result => ({
+    name: host,
+    report: {
+      host,
+      platform: 'debian',
+      version: '12',
+      kernel: '',
+      pending: 0,
+      security: 0,
+      reboot: false,
+      latest: '',
+      listsAgeH: 0,
+      note: '',
+      packages: [],
+      ...o,
+    },
+  });
+  it('builds the mock-up card from a run', () => {
+    const results: Result[] = [
+      rep('vps-01', { pending: 25, security: 3, reboot: true }),
+      rep('nas', {}),
+      { name: 'ubuntu-01', error: 'Command failed: ssh -i key ubuntu-01 patch-report' },
+    ];
+    const c = card(results, ['vps-01: 25 updates (3 security), reboot needed — new security updates'], false)!;
+    expect(c.title).toBe('vps-01: new security updates');
+    expect(c.badge).toEqual({ text: '3 security', tint: 'red' });
+    const blocks = c.blocks as Array<Record<string, any>>;
+    expect(blocks[0].items.map((i: any) => i.value)).toEqual(['25', '3', '1']);
+    expect(blocks[1].rows).toEqual([
+      ['vps-01', '25 (3 security)', { text: 'Reboot', tint: 'red' }],
+      ['nas', 'Up to date', { text: 'OK', tint: 'green' }],
+      ['ubuntu-01', 'No report', { text: 'Unreachable', tint: 'gray' }],
+    ]);
+    expect(blocks[2].text).toBe('ubuntu-01 gave no report (SSH failed).');
+    expect((c.actions as any[]).map((a) => a.id)).toEqual(['plan-updates', 'check-ubuntu-01']);
+    expect(card(results, [], false)).toBeNull();
   });
 });

@@ -147,6 +147,90 @@ export function compose(alerts: string[], lines: string[], summary: boolean): st
   return null;
 }
 
+type Tint = 'green' | 'red' | 'amber' | 'blue' | 'gray';
+
+function hostRow(res: Result): [string, string, { text: string; tint: Tint }] {
+  if ('error' in res) return [res.name, 'No report', { text: 'Unreachable', tint: 'gray' }];
+  const r = res.report;
+  const updates = r.latest
+    ? `${r.version} → ${r.latest}`
+    : r.pending
+      ? `${r.pending}${r.security ? ` (${r.security} security)` : ''}`
+      : 'Up to date';
+  const state: { text: string; tint: Tint } = r.reboot
+    ? { text: 'Reboot', tint: r.security ? 'red' : 'amber' }
+    : r.security
+      ? { text: 'Security', tint: 'red' }
+      : r.latest
+        ? { text: 'Release', tint: 'blue' }
+        : r.pending
+          ? { text: 'Updates', tint: 'amber' }
+          : { text: 'OK', tint: 'green' };
+  return [res.name, updates, state];
+}
+
+/** The report as a rich card for the app (src/channels/app/rich.ts); null when there is nothing to send. */
+export function card(results: Result[], alerts: string[], summary: boolean): Record<string, unknown> | null {
+  if (!alerts.length && !summary) return null;
+  const ok = results.filter((r): r is { name: string; report: Report } => 'report' in r).map((r) => r.report);
+  const updates = ok.reduce((n, r) => n + r.pending, 0);
+  const security = ok.reduce((n, r) => n + r.security, 0);
+  const reboots = ok.filter((r) => r.reboot).length;
+  const title =
+    alerts.length === 1
+      ? alerts[0].replace(/^([^:]+):.*? — (.*)$/, '$1: $2')
+      : alerts.length > 1
+        ? `${alerts.length} hosts need attention`
+        : 'Weekly summary';
+  const notes: string[] = [];
+  for (const r of results) {
+    if ('error' in r)
+      notes.push(
+        `${r.name} gave no report${/^Command failed: ssh/.test(r.error) ? ' (SSH failed)' : ` (${r.error})`}.`,
+      );
+    else if (r.report.note && !r.report.note.startsWith('dsm-check:')) notes.push(`${r.name}: ${r.report.note}.`);
+  }
+  const unreachable = results.filter((r) => 'error' in r).map((r) => r.name);
+  const actions: Array<Record<string, string>> = [];
+  if (updates || reboots)
+    actions.push({
+      id: 'plan-updates',
+      label: 'Ask argus to plan the updates',
+      style: 'primary',
+      message:
+        'Plan the pending updates from this Patch Watch report and ask me before applying anything or rebooting.',
+    });
+  for (const name of unreachable.slice(0, 3))
+    actions.push({
+      id: `check-${name}`,
+      label: `Check ${name}`,
+      message: `Find out why ${name} gave no Patch Watch report.`,
+    });
+  return {
+    kind: 'status',
+    subtitle: summary && !alerts.length ? 'Patch Watch · weekly summary' : 'Patch Watch',
+    ...(security ? { badge: { text: `${security} security`, tint: 'red' } } : {}),
+    title,
+    blocks: [
+      {
+        type: 'metrics',
+        items: [
+          { value: String(updates), label: 'updates' },
+          { value: String(security), label: 'security', ...(security ? { tint: 'red' } : {}) },
+          {
+            value: String(reboots),
+            label: reboots === 1 ? 'reboot' : 'reboots',
+            ...(reboots ? { tint: 'amber' } : {}),
+          },
+        ],
+      },
+      { type: 'table', columns: ['Host', 'Updates', 'State'], rows: results.map(hostRow) },
+      ...(notes.length ? [{ type: 'note', text: notes.join(' ') }] : []),
+    ],
+    ...(actions.length ? { actions } : {}),
+  };
+}
+
 function collect(h: HostConfig, key: string): Result {
   try {
     const out = h.local
@@ -215,6 +299,7 @@ async function main(): Promise<void> {
     fs.writeFileSync(snap, JSON.stringify({ at: now.toISOString(), results }, null, 1));
   }
   if (text && cfg.notify) {
+    const rich = card(results, alerts, summary);
     execFileSync(
       path.join(process.cwd(), 'bin', 'ncl'),
       [
@@ -223,7 +308,8 @@ async function main(): Promise<void> {
         '--user',
         cfg.notify,
         '--text',
-        text,
+        rich ? '' : text,
+        ...(rich ? ['--card', JSON.stringify(rich)] : []),
         '--sender',
         'Patch Watch',
         ...(cfg.agent ? ['--agent', cfg.agent] : []),

@@ -314,13 +314,13 @@ register({
 register({
   name: 'app-notify',
   description:
-    "Post a one-line notice from a host job into a person's Home chat in the app (with push), or with --agent into their existing chat with that agent. Agents never see it. Usage: ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>] [--category notice|suggestion|brief|done|failed] [--items '<json action items>'] [--card '<json rich card>'] (a card with an id replaces the earlier one in that chat; --text is then the fallback line)",
+    "Post a one-line notice from a host job into a person's Home chat in the app (with push), or with --agent into their existing chat with that agent. Agents never see it. Usage: ncl app notify --user <handle> --text <text> | --card <json> [--sender <name>] [--agent <folder>] [--category notice|suggestion|brief|done|failed] [--items '<json action items>'] [--card '<json rich card>'] (--text is optional with --card; a card with an id replaces the earlier one in that chat)",
   access: 'open',
   hostOnly: true,
   resource: 'app',
   parseArgs: (raw) => {
-    const text = str(raw, 'text')!.trim();
-    if (!text || text.length > 2000) throw new Error('--text must be 1..2000 characters');
+    const text = (str(raw, 'text', false) ?? '').trim();
+    if (text.length > 2000) throw new Error('--text must be at most 2000 characters');
     const sender = str(raw, 'sender', false)?.trim().slice(0, 60) || null;
     const category = str(raw, 'category', false) ?? 'notice';
     if (!['notice', 'suggestion', 'brief', 'done', 'failed'].includes(category))
@@ -346,6 +346,7 @@ register({
       }
       if (!card) throw new Error('--card needs at least a title');
     }
+    if (!text && !card) throw new Error('--text or --card is required');
     return { handle: handleArg(raw), text, sender, category, items, agent, card };
   },
   handler: async ({
