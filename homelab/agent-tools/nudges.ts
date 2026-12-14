@@ -314,7 +314,9 @@ if (import.meta.main) {
     } else if (cmd === 'stats') {
       console.log(JSON.stringify(stats(db, flagNum(rest, '--days', 14)), null, 2));
     } else {
-      console.error('usage: nudges.ts filter|backlog|brief|reply|reply-key|action add|action undo|stats|consolidate (see header)');
+      console.error(
+        'usage: nudges.ts filter|backlog|brief|reply|reply-key|action add|action undo|stats|consolidate (see header)',
+      );
       process.exit(2);
     }
   } catch (e) {
