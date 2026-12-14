@@ -150,8 +150,8 @@ weekly review can drop what keeps missing. The dashboard collector adds a *Sugge
 ## Proactive streams (practice mode, cooldown, step-down)
 
 An agent names the stream of a message it sends on its own in the hidden first line:
-`<!-- kind: suggestion; stream: bono.stale-tasks -->` (`[a-z0-9][a-z0-9.-]{1,59}`; question cards and untagged
-messages are never held). `data/app-streams.json` (read live; `APP_STREAMS_FILE` overrides the path) holds each
+`<!-- kind: suggestion; stream: bono.stale-tasks -->` (`[a-z0-9][a-z0-9.-]{1,59}`; question cards, briefs and
+untagged messages are never held: a tagged brief is only scored, since briefs carry the digest). `data/app-streams.json` (read live; `APP_STREAMS_FILE` overrides the path) holds each
 stream's mode. In `deliver`:
 
 - **New** (not in the file) or **practice**: the message is kept in `held_messages` (no chat row, no push) and the

@@ -695,8 +695,9 @@ export function createAppAdapter(
         (isCategory(content.category) ? content.category : content.failureNotice === true ? 'failed' : null);
       const senderName = typeof content.sender === 'string' ? content.sender : null;
 
-      // Proactive streams: practice mode, cooldown and step-down (app/streams.ts). Cards never wait.
-      if (tagged.stream && !card) {
+      // Proactive streams: practice mode, cooldown and step-down (app/streams.ts). Cards never wait, and briefs
+      // (which carry the "would have sent" digest) are only scored, never held.
+      if (tagged.stream && !card && category !== 'brief') {
         const streams = readStreams();
         const entry = streams[tagged.stream];
         const decision = decideStream(entry, store.streamOutcomes(tagged.stream, outcomeWindowStart(entry)));

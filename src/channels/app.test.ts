@@ -237,6 +237,12 @@ describe('app channel', () => {
         expect.objectContaining({ stream: 'test.fresh', reason: 'new', text: 'Would you like X?' }),
       );
 
+      const brief = await adapter.deliver('app:alex', null, {
+        kind: 'chat',
+        content: { text: '<!-- kind: brief; stream: test.brief -->\nEvening brief' },
+      });
+      expect(brief).toMatch(/^out_/);
+
       await ncl('app-streams-live', { stream: 'test.fresh' });
       const sent = await adapter.deliver('app:alex', null, {
         kind: 'chat',
