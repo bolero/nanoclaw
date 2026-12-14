@@ -19,6 +19,9 @@
  *   bun nudges.ts action add <source> <id> <title>       -> prints the undo number N
  *   bun nudges.ts action undo <N>                          -> prints the action as JSON, marks it undone
  *   bun nudges.ts stats [--days 14]
+ *   bun nudges.ts consolidate [--ignored 3] [--rest-days 30]   (nightly)
+ *       Rests items nudged --ignored times with no reply at all: they skip nudges for --rest-days, then come
+ *       back with a clean count. Prints the rested items.
  *
  * DB: $NUDGES_DB or /workspace/agent/state/nudges.db
  */
@@ -249,6 +252,27 @@ export function stats(db: Database, days: number, now = Date.now()) {
   };
 }
 
+/**
+ * Nightly clean-up (after Ruby's dream cycle): an item nudged `ignored` times without any reply is rested for
+ * `restDays` (no nudges), then starts over with a clean count. Done/dropped/stopped/snoozed items are untouched.
+ */
+export function consolidate(db: Database, opts: { ignored: number; restDays: number }, now = Date.now()) {
+  const iso = new Date(now).toISOString();
+  const until = new Date(now + opts.restDays * DAY).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT key, title, times_nudged FROM items
+       WHERE response IS NULL AND responded_at IS NULL AND times_nudged >= ?1
+         AND (snooze_until IS NULL OR snooze_until < ?2)`,
+    )
+    .all(opts.ignored, iso) as { key: string; title: string; times_nudged: number }[];
+  const rest = db.prepare(
+    `UPDATE items SET snooze_until = ?1, times_nudged = 0, number_in_last_brief = NULL WHERE key = ?2`,
+  );
+  db.transaction(() => rows.forEach((r) => rest.run(until, r.key)))();
+  return { rested: rows.map((r) => ({ key: r.key, title: r.title, ignored: r.times_nudged })), until };
+}
+
 function flagNum(args: string[], name: string, dflt: number): number {
   const i = args.indexOf(name);
   return i >= 0 ? Number(args[i + 1]) : dflt;
@@ -281,10 +305,16 @@ if (import.meta.main) {
       console.log(actionAdd(db, rest[1], rest[2], rest.slice(3).join(' ')));
     } else if (cmd === 'action' && rest[0] === 'undo') {
       console.log(JSON.stringify(actionUndo(db, Number(rest[1]))));
+    } else if (cmd === 'consolidate') {
+      const out = consolidate(db, {
+        ignored: flagNum(rest, '--ignored', 3),
+        restDays: flagNum(rest, '--rest-days', 30),
+      });
+      console.log(JSON.stringify(out, null, 2));
     } else if (cmd === 'stats') {
       console.log(JSON.stringify(stats(db, flagNum(rest, '--days', 14)), null, 2));
     } else {
-      console.error('usage: nudges.ts filter|backlog|brief|reply|reply-key|action add|action undo|stats (see header)');
+      console.error('usage: nudges.ts filter|backlog|brief|reply|reply-key|action add|action undo|stats|consolidate (see header)');
       process.exit(2);
     }
   } catch (e) {

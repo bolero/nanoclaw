@@ -98,6 +98,30 @@ export interface AppMessage {
 }
 
 export type Feedback = 'useful' | 'not_useful';
+
+/** A proactive message kept instead of sent (practice mode, cooldown or step-down). */
+export interface HeldMessage {
+  id: string;
+  conversationId: string;
+  userHandle: string;
+  stream: string;
+  reason: string;
+  category: MessageCategory | null;
+  senderName: string | null;
+  text: string;
+  items: ActionItem[] | null;
+  createdAt: string;
+}
+
+export interface StreamOutcomeCounts {
+  hits: number;
+  misses: number;
+  lastNotUsefulAt: string | null;
+}
+
+/** Item outcomes that count for (hit) or against (miss) a proactive stream. Untouched items don't count. */
+export const STREAM_HIT_STATES = new Set(['done', 'snoozed', 'sent']);
+export const STREAM_MISS_STATES = new Set(['dismissed', 'dropped', 'stopped', 'undone']);
 export const FEEDBACK_VALUES: readonly Feedback[] = ['useful', 'not_useful'];
 
 /** One rated or actionable outgoing message, for the weekly hit rate. */
@@ -220,6 +244,19 @@ CREATE TABLE IF NOT EXISTS agent_meta (
   avatar_file TEXT,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS held_messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  user_handle TEXT NOT NULL,
+  stream TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  category TEXT,
+  sender_name TEXT,
+  text TEXT NOT NULL,
+  items_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS held_messages_created ON held_messages (created_at);
 CREATE TABLE IF NOT EXISTS counters (
   name TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -279,6 +316,10 @@ export class AppStore {
       this.db.exec('ALTER TABLE messages ADD COLUMN feedback_at TEXT');
     }
     if (!mcols.some((c) => c.name === 'archived_at')) this.db.exec('ALTER TABLE messages ADD COLUMN archived_at TEXT');
+    if (!mcols.some((c) => c.name === 'stream')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN stream TEXT');
+      this.db.exec('CREATE INDEX IF NOT EXISTS messages_stream ON messages (stream, created_at)');
+    }
   }
 
   close(): void {
@@ -469,6 +510,8 @@ export class AppStore {
       createdAt?: string;
       category?: MessageCategory | null;
       items?: ActionItem[] | null;
+      /** Proactive stream the message belongs to (see streams.ts). */
+      stream?: string | null;
     },
   ): AppMessage {
     const createdAt = msg.createdAt ?? new Date().toISOString();
@@ -476,8 +519,8 @@ export class AppStore {
     this.db
       .prepare(
         `INSERT INTO messages (id, rev, conversation_id, user_handle, direction, kind, text, card_json,
-                               files_json, sender_name, failure, category, items_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               files_json, sender_name, failure, category, items_json, stream, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         msg.id,
@@ -493,10 +536,102 @@ export class AppStore {
         msg.failure ? 1 : 0,
         msg.category ?? null,
         msg.items?.length ? JSON.stringify(msg.items) : null,
+        msg.stream ?? null,
         createdAt,
         createdAt,
       );
     return this.getMessage(msg.id)!;
+  }
+
+  // ── Proactive streams (streams.ts) ──
+
+  /** Keep a proactive message that was not sent (practice mode, cooldown, step-down). */
+  insertHeld(h: Omit<HeldMessage, 'createdAt'> & { createdAt?: string }): HeldMessage {
+    const createdAt = h.createdAt ?? new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO held_messages (id, conversation_id, user_handle, stream, reason, category, sender_name, text,
+                                    items_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        h.id,
+        h.conversationId,
+        h.userHandle,
+        h.stream,
+        h.reason,
+        h.category,
+        h.senderName,
+        h.text,
+        h.items?.length ? JSON.stringify(h.items) : null,
+        createdAt,
+      );
+    return { ...h, createdAt };
+  }
+
+  /** Held messages since `since`, oldest first, optionally limited to some conversations. */
+  heldSince(since: string, conversationIds?: string[]): HeldMessage[] {
+    if (conversationIds && conversationIds.length === 0) return [];
+    const scope = conversationIds ? `AND conversation_id IN (${conversationIds.map(() => '?').join(',')})` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM held_messages WHERE created_at >= ? ${scope} ORDER BY created_at ASC`)
+      .all(since, ...(conversationIds ?? [])) as Array<Record<string, string | null>>;
+    return rows.map((r) => ({
+      id: r.id!,
+      conversationId: r.conversation_id!,
+      userHandle: r.user_handle!,
+      stream: r.stream!,
+      reason: r.reason!,
+      category: MESSAGE_CATEGORIES.includes(r.category as MessageCategory) ? (r.category as MessageCategory) : null,
+      senderName: r.sender_name,
+      text: r.text!,
+      items: r.items_json ? (JSON.parse(r.items_json) as ActionItem[]) : null,
+      createdAt: r.created_at!,
+    }));
+  }
+
+  /** Hits, misses and the newest Not useful tap for a stream's sent messages since `since`. */
+  streamOutcomes(stream: string, since: string): StreamOutcomeCounts {
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE stream = ? AND direction = ? AND created_at >= ?')
+      .all(stream, 'out', since) as MessageRow[];
+    let hits = 0;
+    let misses = 0;
+    let lastNotUsefulAt: string | null = null;
+    for (const row of rows) {
+      const m = toMessage(row);
+      if (m.feedback === 'useful') hits++;
+      if (m.feedback === 'not_useful') {
+        misses++;
+        const at = row.feedback_at ?? row.created_at;
+        if (!lastNotUsefulAt || at > lastNotUsefulAt) lastNotUsefulAt = at;
+      }
+      for (const it of m.items ?? []) {
+        if (!it.state) continue;
+        if (STREAM_HIT_STATES.has(it.state)) hits++;
+        else if (STREAM_MISS_STATES.has(it.state)) misses++;
+      }
+    }
+    return { hits, misses, lastNotUsefulAt };
+  }
+
+  /** Streams seen on sent or held messages since `since`, with counts. */
+  streamActivity(since: string): Array<{ stream: string; sent: number; held: number }> {
+    const sent = this.db
+      .prepare(
+        'SELECT stream, COUNT(*) AS n FROM messages WHERE stream IS NOT NULL AND created_at >= ? GROUP BY stream',
+      )
+      .all(since) as Array<{ stream: string; n: number }>;
+    const held = this.db
+      .prepare('SELECT stream, COUNT(*) AS n FROM held_messages WHERE created_at >= ? GROUP BY stream')
+      .all(since) as Array<{ stream: string; n: number }>;
+    const by = new Map<string, { stream: string; sent: number; held: number }>();
+    for (const r of sent) by.set(r.stream, { stream: r.stream, sent: r.n, held: 0 });
+    for (const r of held) {
+      const e = by.get(r.stream) ?? { stream: r.stream, sent: 0, held: 0 };
+      e.held = r.n;
+      by.set(r.stream, e);
+    }
+    return [...by.values()].sort((a, b) => a.stream.localeCompare(b.stream));
   }
 
   /** Hold the real text of a message in memory until `expiresAt` (ms). */

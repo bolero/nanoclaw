@@ -147,6 +147,23 @@ dropped, stopped, dismissed, still open): counts per sender, the hit rate (usefu
 and the messages marked not useful. Agents may run it (resource `feedback`) and see only their own conversations, so a
 weekly review can drop what keeps missing. The dashboard collector adds a *Suggestions, last 7 days* section to Ops.
 
+## Proactive streams (practice mode, cooldown, step-down)
+
+An agent names the stream of a message it sends on its own in the hidden first line:
+`<!-- kind: suggestion; stream: bono.stale-tasks -->` (`[a-z0-9][a-z0-9.-]{1,59}`; question cards and untagged
+messages are never held). `data/app-streams.json` (read live; `APP_STREAMS_FILE` overrides the path) holds each
+stream's mode. In `deliver`:
+
+- **New** (not in the file) or **practice**: the message is kept in `held_messages` (no chat row, no push) and the
+  delivery returns a `held_…` id. `ncl app practice [--days 1]` lists them for the evening digest's "Would have sent".
+- **live**: sent, except during a **3-day cooldown** after a Not useful tap on one of its messages (held as `cooldown`).
+- **Step-down**: since the stream went live and within 21 days, 15 or more outcomes with under 50% hits move it back
+  to practice, hold the message and post a `notice` in that conversation. Hits: Useful taps and items done, snoozed
+  or sent. Misses: Not useful taps and items dismissed, dropped, stopped or undone. Untouched items don't count.
+- `ncl app streams` lists modes, 21-day sent/held counts and the score. `ncl app streams live --stream <s>` widens
+  reach (approval-gated for agents); `ncl app streams practice --stream <s>` narrows it (open). Going live restarts
+  the outcome window.
+
 ## Dashboard boards
 
 `GET /v1/dashboard` returns the boards from the collector file (`scripts/dashboard-feed.ts`, configured by home.yaml

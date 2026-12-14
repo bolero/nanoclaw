@@ -27,6 +27,7 @@ export const GROUP_SCOPE_RESOURCES = new Set([
   'ops',
   'quiet-hours',
   'feedback',
+  'streams',
 ]);
 
 export type Access = 'open' | 'approval' | 'hidden';

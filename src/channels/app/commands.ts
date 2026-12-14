@@ -1,5 +1,5 @@
 /**
- * `ncl app …` — operator commands for the app channel. Host-only except `feedback`:
+ * `ncl app …` — operator commands for the app channel. Host-only except `feedback` and the streams commands:
  * an agent can never pair devices, wire conversations or change avatars.
  *
  *   ncl app pair --user <handle> [--name <display name>]
@@ -9,6 +9,8 @@
  *   ncl app avatar --agent <folder> [--file <image>] [--color <#rrggbb>]
  *   ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>]
  *   ncl app feedback [--days 7] [--user <handle>]   (agents: own conversations only)
+ *   ncl app streams | streams live --stream <s> | streams practice --stream <s> | practice [--days 1]
+ *       (proactive streams, see streams.ts; `live` is approval-gated for agents)
  */
 import { randomUUID } from 'crypto';
 import fs from 'fs';
@@ -33,6 +35,14 @@ import { agentConversationId, FOLDER_RE, homeConversationId, parseHandle } from 
 import { getChannelAdapter } from '../channel-registry.js';
 import { getAppStore } from './instance.js';
 import { formatFeedback, summarizeFeedback } from './feedback.js';
+import {
+  outcomeWindowStart,
+  readStreams,
+  STEP_DOWN_WINDOW_DAYS,
+  STREAM_RE,
+  writeStreamMode,
+  type StreamMode,
+} from './streams.js';
 
 const CHANNEL = 'app';
 
@@ -387,4 +397,134 @@ register({
     return summarizeFeedback(rows, since);
   },
   formatHuman: formatFeedback,
+});
+
+// ── Proactive streams (streams.ts): practice mode, cooldown, automatic step-down ──
+
+interface StreamRow {
+  stream: string;
+  mode: StreamMode | 'new';
+  since: string | null;
+  reason: string | null;
+  sent21d: number;
+  held21d: number;
+  hits: number;
+  misses: number;
+  hitRate: number | null;
+}
+
+register({
+  name: 'app-streams',
+  description:
+    "Proactive streams (the `stream:` in a message's hidden kind line): mode (live / practice / new), recent sent and held counts, and the hit rate that decides a step-down (15+ outcomes under 50% → practice). Usage: ncl app streams",
+  access: 'open',
+  resource: 'streams',
+  parseArgs: () => ({}),
+  handler: async (): Promise<StreamRow[]> => {
+    const store = getAppStore();
+    const state = readStreams();
+    const since = new Date(Date.now() - STEP_DOWN_WINDOW_DAYS * 86_400_000).toISOString();
+    const activity = new Map(store.streamActivity(since).map((a) => [a.stream, a]));
+    const names = new Set([...Object.keys(state), ...activity.keys()]);
+    return [...names].sort().map((stream) => {
+      const entry = state[stream];
+      const o = store.streamOutcomes(stream, outcomeWindowStart(entry));
+      const rated = o.hits + o.misses;
+      return {
+        stream,
+        mode: entry?.mode ?? 'new',
+        since: entry?.since ?? null,
+        reason: entry?.reason ?? null,
+        sent21d: activity.get(stream)?.sent ?? 0,
+        held21d: activity.get(stream)?.held ?? 0,
+        hits: o.hits,
+        misses: o.misses,
+        hitRate: rated ? o.hits / rated : null,
+      };
+    });
+  },
+  formatHuman: (rows: StreamRow[]) =>
+    rows.length
+      ? rows
+          .map(
+            (r) =>
+              `${r.stream}: ${r.mode}${r.since ? ` since ${r.since.slice(0, 10)}` : ''}${r.reason ? ` (${r.reason})` : ''} · 21 d: ${r.sent21d} sent, ${r.held21d} held · ${r.hits} hits / ${r.misses} misses${r.hitRate === null ? '' : ` (${Math.round(r.hitRate * 100)}%)`}`,
+          )
+          .join('\n')
+      : 'No proactive streams yet.',
+});
+
+function streamArg(raw: Record<string, unknown>): string {
+  const s = String(raw.stream ?? '').toLowerCase();
+  if (!STREAM_RE.test(s)) throw new Error('--stream must be a name like "bono.stale-tasks" (a-z, 0-9, dots, dashes)');
+  return s;
+}
+
+register({
+  name: 'app-streams-live',
+  description:
+    'Put a proactive stream live: its messages are sent instead of kept for the digest. Widens reach, so agents need the owner to approve. Usage: ncl app streams live --stream <name> [--reason <text>]',
+  access: 'approval',
+  resource: 'streams',
+  parseArgs: (raw) => ({ stream: streamArg(raw), reason: str(raw, 'reason', false) }),
+  preApproval: async (raw) => {
+    const s = streamArg(raw);
+    return `Proactive stream "${s}": ${readStreams()[s]?.mode ?? 'new (practice)'} → live. Its messages will be sent to the app instead of shown in the evening digest.`;
+  },
+  handler: async ({ stream, reason }: { stream: string; reason?: string }, ctx) =>
+    writeStreamMode(stream, 'live', { by: ctx.caller === 'agent' ? `agent ${ctx.agentGroupId}` : 'host', reason }),
+});
+
+register({
+  name: 'app-streams-practice',
+  description:
+    'Put a proactive stream back in practice: its messages are kept as "would have sent" for the evening digest (ncl app practice). Narrows reach; any agent may do it when a person asks. Usage: ncl app streams practice --stream <name> [--reason <text>]',
+  access: 'open',
+  resource: 'streams',
+  parseArgs: (raw) => ({ stream: streamArg(raw), reason: str(raw, 'reason', false) }),
+  handler: async ({ stream, reason }: { stream: string; reason?: string }, ctx) =>
+    writeStreamMode(stream, 'practice', {
+      by: ctx.caller === 'agent' ? `agent ${ctx.agentGroupId}` : 'host',
+      reason,
+    }),
+});
+
+register({
+  name: 'app-practice',
+  description:
+    'Proactive messages that were kept instead of sent (stream in practice, new, cooling down after Not useful, or stepped down), for the evening digest\'s "Would have sent" section. An agent sees only its own conversations. Usage: ncl app practice [--days 1]',
+  access: 'open',
+  resource: 'streams',
+  parseArgs: (raw) => {
+    const days = Number(str(raw, 'days', false) ?? 1);
+    if (!Number.isInteger(days) || days < 1 || days > 30) throw new Error('--days must be 1..30');
+    return { days };
+  },
+  handler: async ({ days }: { days: number }, ctx) => {
+    let scope: string[] | undefined;
+    if (ctx.caller === 'agent') {
+      const groups = await getMessagingGroupsByAgentGroup(ctx.agentGroupId);
+      scope = groups.filter((g) => g.channel_type === CHANNEL).map((g) => g.platform_id);
+    }
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    return getAppStore()
+      .heldSince(since, scope)
+      .map((h) => ({
+        stream: h.stream,
+        reason: h.reason,
+        at: h.createdAt,
+        conversation: h.conversationId,
+        text: h.text,
+        items: h.items?.map((i) => i.title) ?? [],
+      }));
+  },
+  formatHuman: (rows: Array<{ stream: string; reason: string; at: string; text: string; items: string[] }>) =>
+    rows.length
+      ? rows
+          .map(
+            (r) =>
+              `## ${r.stream} (${r.reason}) ${r.at.slice(0, 16).replace('T', ' ')}\n${r.text}${r.items.length ? `\nItems: ${r.items.join('; ')}` : ''}`,
+          )
+          .join('\n\n')
+      : 'Nothing held.',
 });

@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'bun:test';
 
-import { actionAdd, actionUndo, backlog, brief, filter, open, parseSnooze, reply, stats } from './nudges.ts';
+import {
+  actionAdd,
+  actionUndo,
+  backlog,
+  brief,
+  consolidate,
+  filter,
+  open,
+  parseSnooze,
+  reply,
+  stats,
+} from './nudges.ts';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-11-10T19:00:00Z');
@@ -43,6 +54,18 @@ describe('nudges', () => {
     brief(db, ['reminders:a'], NOW - 8 * DAY); // nudged, never answered
     const out = filter(db, [item('a', 30), item('b', 31)], { ...opts, cap: 1 }, NOW);
     expect(out.map((i) => i.id)).toEqual(['b']);
+  });
+
+  it('rests items ignored 3 times for 30 days, then they start over', () => {
+    const db = open(':memory:');
+    filter(db, [item('a', 60), item('b', 60)], opts, NOW);
+    for (const d of [30, 20, 10]) brief(db, ['reminders:a', 'reminders:b'], NOW - d * DAY);
+    reply(db, 2, 'snooze', '1d', NOW - 10 * DAY); // b answered once: never rested
+    const out = consolidate(db, { ignored: 3, restDays: 30 }, NOW);
+    expect(out.rested.map((r) => r.key)).toEqual(['reminders:a']);
+    expect(filter(db, [item('a', 60), item('b', 60)], opts, NOW).map((i) => i.id)).toEqual(['b']);
+    expect(consolidate(db, { ignored: 3, restDays: 30 }, NOW).rested).toEqual([]);
+    expect(filter(db, [item('a', 60)], opts, NOW + 31 * DAY).map((i) => i.id)).toEqual(['a']);
   });
 
   it('moves year-old untouched items to the backlog and lists them for cleanup', () => {

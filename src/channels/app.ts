@@ -56,6 +56,14 @@ import {
 import { conversationOwner, parseConversationId } from './app/ids.js';
 import { SharedConversations } from './app/shared.js';
 import { TopicScopeRegistry } from './app/topics.js';
+import {
+  decideStream,
+  outcomeWindowStart,
+  parseHeaderFields,
+  readStreams,
+  STREAM_RE,
+  writeStreamMode,
+} from './app/streams.js';
 import { getAppStore } from './app/instance.js';
 import {
   ApnsClient,
@@ -682,8 +690,56 @@ export function createAppAdapter(
       );
       if (!text && !card && files.length === 0) return undefined;
 
+      const category =
+        tagged.category ??
+        (isCategory(content.category) ? content.category : content.failureNotice === true ? 'failed' : null);
+      const senderName = typeof content.sender === 'string' ? content.sender : null;
+
+      // Proactive streams: practice mode, cooldown and step-down (app/streams.ts). Cards never wait.
+      if (tagged.stream && !card) {
+        const streams = readStreams();
+        const entry = streams[tagged.stream];
+        const decision = decideStream(entry, store.streamOutcomes(tagged.stream, outcomeWindowStart(entry)));
+        if (!decision.send) {
+          const heldId = newId('held');
+          store.insertHeld({
+            id: heldId,
+            conversationId: platformId,
+            userHandle: parsed.handle,
+            stream: tagged.stream,
+            reason: decision.reason,
+            category,
+            senderName,
+            text,
+            items,
+          });
+          log.info('App channel: proactive message held', { stream: tagged.stream, reason: decision.reason });
+          if (decision.reason === 'stepped-down') {
+            writeStreamMode(tagged.stream, 'practice', { by: 'host', reason: decision.detail });
+            const notice = store.insertMessage({
+              id: newId('out'),
+              conversationId: platformId,
+              userHandle: parsed.handle,
+              direction: 'out',
+              kind: 'text',
+              text:
+                `Moved "${tagged.stream}" back to practice: ${decision.detail} in the last weeks. ` +
+                'Its messages will show in the evening digest as "would have sent" until you put it live again.',
+              card: null,
+              files: [],
+              senderName,
+              failure: false,
+              category: 'notice',
+            });
+            hub.publishMessage(notice);
+          }
+          return heldId;
+        }
+      }
+
       const stored = store.insertMessage({
         id,
+        stream: tagged.stream ?? null,
         conversationId: platformId,
         userHandle: parsed.handle,
         direction: 'out',
@@ -691,12 +747,10 @@ export function createAppAdapter(
         text,
         card,
         files,
-        senderName: typeof content.sender === 'string' ? content.sender : null,
+        senderName,
         failure: content.failureNotice === true,
         items,
-        category:
-          tagged.category ??
-          (isCategory(content.category) ? content.category : content.failureNotice === true ? 'failed' : null),
+        category,
       });
       hub.publishMessage(stored);
       const linked = store.linkCardResult(platformId, stored);
@@ -724,11 +778,17 @@ export function createAppAdapter(
  * Agents may start a message with a hidden first line `<!-- kind: suggestion -->` (brief,
  * suggestion, done, failed, notice). It is stripped and stored as the message category.
  */
-export function extractCategory(text: string): { text: string; category: MessageCategory | null } {
-  const m = /^\s*<!--\s*kind\s*:\s*([a-z]+)\s*-->[ \t]*\r?\n?/i.exec(text);
+export function extractCategory(text: string): { text: string; category: MessageCategory | null; stream?: string } {
+  const m = /^\s*<!--\s*(kind\s*:[^>]*?)\s*-->[ \t]*\r?\n?/i.exec(text);
   if (!m) return { text, category: null };
-  const kind = m[1].toLowerCase();
-  return { text: text.slice(m[0].length), category: isCategory(kind) ? kind : null };
+  const fields = parseHeaderFields(m[1]);
+  const kind = (fields.kind ?? '').toLowerCase();
+  const stream = (fields.stream ?? '').toLowerCase();
+  return {
+    text: text.slice(m[0].length),
+    category: isCategory(kind) ? kind : null,
+    ...(STREAM_RE.test(stream) ? { stream } : {}),
+  };
 }
 
 function isCategory(v: unknown): v is MessageCategory {

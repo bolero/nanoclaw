@@ -222,6 +222,35 @@ describe('app channel', () => {
     ).toBe(404);
   });
 
+  it('holds proactive messages of new or practice streams and sends live ones', async () => {
+    process.env.APP_STREAMS_FILE = path.join(dir, 'app-streams.json');
+    try {
+      const held = await adapter.deliver('app:alex', null, {
+        kind: 'chat',
+        content: { text: '<!-- kind: suggestion; stream: test.fresh -->\nWould you like X?' },
+      });
+      expect(held).toMatch(/^held_/);
+      const sync = await api(alex, 'GET', '/v1/sync?after=0');
+      expect(sync.json.messages.some((m: { text: string }) => m.text.includes('Would you like X?'))).toBe(false);
+      const practice = (await ncl('app-practice', {})) as Array<{ stream: string; reason: string; text: string }>;
+      expect(practice).toContainEqual(
+        expect.objectContaining({ stream: 'test.fresh', reason: 'new', text: 'Would you like X?' }),
+      );
+
+      await ncl('app-streams-live', { stream: 'test.fresh' });
+      const sent = await adapter.deliver('app:alex', null, {
+        kind: 'chat',
+        content: { text: '<!-- kind: suggestion; stream: test.fresh -->\nNow for real.' },
+      });
+      expect(sent).toMatch(/^out_/);
+      expect(store.getMessage(sent!)).toMatchObject({ text: 'Now for real.', category: 'suggestion' });
+      const streams = (await ncl('app-streams', {})) as Array<{ stream: string; mode: string; sent21d: number }>;
+      expect(streams.find((s) => s.stream === 'test.fresh')).toMatchObject({ mode: 'live', sent21d: 1 });
+    } finally {
+      delete process.env.APP_STREAMS_FILE;
+    }
+  });
+
   it('turns ask_question into a pinned card whose tap goes to onAction', async () => {
     const id = await adapter.deliver('app:alex', null, {
       kind: 'chat-sdk',
