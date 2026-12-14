@@ -66,7 +66,7 @@ export interface RichCard {
   taken?: Array<{ actionId: string; label: string; at: string; by: string }>;
 }
 
-const ID_RE = /^[A-Za-z0-9:_.\-]{1,80}$/;
+const ID_RE = /^[A-Za-z0-9:_.-]{1,80}$/;
 const MAX_BLOCKS = 16;
 const MAX_ITEMS = 24;
 const MAX_ACTIONS = 4;
