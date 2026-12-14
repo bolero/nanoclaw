@@ -257,6 +257,111 @@ describe('app channel', () => {
     }
   });
 
+  it('holds messages about a subject the person closed, for 90 days, until the tap is taken back', async () => {
+    const first = await adapter.deliver('app:alex', null, {
+      kind: 'chat',
+      content: { text: '<!-- kind: suggestion; subject: spc_Ab-9 -->\nFlights to Tokyo dropped.' },
+    });
+    expect(store.getMessage(first!)).toMatchObject({ subject: 'spc_Ab-9' });
+    expect((await api(alex, 'POST', '/v1/feedback', { messageId: first, value: 'not_useful' })).status).toBe(200);
+    const subjects = (await ncl('app-subjects', {})) as Array<{ subject: string; until: string }>;
+    expect(subjects).toContainEqual(expect.objectContaining({ subject: 'spc_Ab-9', conversationId: 'app:alex' }));
+
+    const again = await adapter.deliver('app:alex', null, {
+      kind: 'chat',
+      content: { text: '<!-- kind: suggestion; stream: test.other; subject: spc_Ab-9 -->\nTokyo hotels too.' },
+    });
+    expect(again).toMatch(/^held_/);
+    // Another conversation is not affected.
+    expect(
+      await adapter.deliver('app:alex:family', null, {
+        kind: 'chat',
+        content: { text: '<!-- kind: notice; subject: spc_Ab-9 -->\nFamily trip note' },
+      }),
+    ).toMatch(/^out_/);
+    // Left out of the digest unless asked for.
+    expect(
+      ((await ncl('app-practice', {})) as Array<{ text: string }>).some((h) => h.text === 'Tokyo hotels too.'),
+    ).toBe(false);
+    expect(
+      ((await ncl('app-practice', { all: true })) as Array<{ text: string }>).some(
+        (h) => h.text === 'Tokyo hotels too.',
+      ),
+    ).toBe(true);
+
+    // Taking the tap back reopens the subject.
+    await api(alex, 'POST', '/v1/feedback', { messageId: first, value: 'clear' });
+    expect(
+      await adapter.deliver('app:alex', null, {
+        kind: 'chat',
+        content: { text: '<!-- kind: suggestion; subject: spc_Ab-9 -->\nBack again.' },
+      }),
+    ).toMatch(/^out_/);
+  });
+
+  it('lets an agent close items already handled at their source, without scoring them', async () => {
+    const id = await adapter.deliver('app:alex', null, {
+      kind: 'chat',
+      content: {
+        text: '<!-- kind: suggestion -->\nMail to answer',
+        items: [
+          { id: 'mailaction:t1', title: 'Reply to Dana', actions: ['done', 'dismiss'] },
+          { id: 'undo:x', title: 'Archived 3 newsletters', actions: ['undo'] },
+        ],
+      },
+    });
+    const open = (await ncl('app-items', {})) as Array<{ messageId: string; itemId: string }>;
+    expect(open.filter((o) => o.messageId === id).map((o) => o.itemId)).toEqual(['mailaction:t1']);
+    const closed = (await ncl('app-items-close', { message: id, item: 'mailaction:t1', why: 'Replied in Gmail' })) as {
+      archived: boolean;
+    };
+    expect(closed.archived).toBe(false); // the Undo-only item is still untouched
+    expect(store.getMessage(id!)!.items![0]).toMatchObject({ state: 'resolved', stateLabel: 'Replied in Gmail' });
+    await expect(ncl('app-items-close', { message: id, item: 'mailaction:t1', why: 'again' })).rejects.toThrow(
+      /already handled/,
+    );
+    expect(((await ncl('app-items', {})) as Array<{ messageId: string }>).some((o) => o.messageId === id)).toBe(false);
+  });
+
+  it('adds a watch-guide line only when the person taps Add, and remembers a No', async () => {
+    const line = (await ncl('app-watch-suggest', {
+      user: 'bob',
+      agent: 'family',
+      text: 'Flag school mail the same day',
+      why: 'You asked about the swim forms.',
+    })) as { id: string; state: string };
+    expect(line.state).toBe('suggested');
+    const msg = store.syncForUser('bob', 0, 1000).find((m) => m.items?.some((i) => i.id === `watch:${line.id}`))!;
+    expect(msg.conversationId).toBe('app:bob:family');
+
+    // Alex can't decide Bob's line.
+    expect(
+      (await api(alex, 'POST', '/v1/items', { messageId: msg.id, itemId: `watch:${line.id}`, action: 'add' })).status,
+    ).toBe(404);
+    const tapped = await api(bob, 'POST', '/v1/items', {
+      messageId: msg.id,
+      itemId: `watch:${line.id}`,
+      action: 'add',
+    });
+    expect(tapped.status).toBe(200);
+    expect(tapped.json.message.items[0]).toMatchObject({ state: 'sent', stateLabel: 'Added to your watch guide' });
+    const guide = (await ncl('app-watch', { user: 'bob' })) as Array<{ text: string; state: string }>;
+    expect(guide).toContainEqual(expect.objectContaining({ text: 'Flag school mail the same day', state: 'active' }));
+    await expect(
+      ncl('app-watch-suggest', { user: 'bob', agent: 'family', text: 'flag school mail, the same day!' }),
+    ).rejects.toThrow(/already/);
+
+    const no = (await ncl('app-watch-suggest', { user: 'bob', agent: 'family', text: 'Skip newsletters' })) as {
+      id: string;
+    };
+    const noMsg = store.syncForUser('bob', 0, 1000).find((m) => m.items?.some((i) => i.id === `watch:${no.id}`))!;
+    await api(bob, 'POST', '/v1/items', { messageId: noMsg.id, itemId: `watch:${no.id}`, action: 'dismiss' });
+    await expect(ncl('app-watch-suggest', { user: 'bob', agent: 'family', text: 'Skip newsletters' })).rejects.toThrow(
+      /turned down/,
+    );
+    expect(((await ncl('app-watch', { user: 'bob' })) as Array<{ id: string }>).map((l) => l.id)).toEqual([line.id]);
+  });
+
   it('turns ask_question into a pinned card whose tap goes to onAction', async () => {
     const id = await adapter.deliver('app:alex', null, {
       kind: 'chat-sdk',

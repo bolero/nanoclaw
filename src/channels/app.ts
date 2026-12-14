@@ -57,14 +57,16 @@ import { conversationOwner, parseConversationId } from './app/ids.js';
 import { SharedConversations } from './app/shared.js';
 import { TopicScopeRegistry } from './app/topics.js';
 import {
+  closeSubjectIfRejected,
   decideStream,
   outcomeWindowStart,
   parseHeaderFields,
   readStreams,
   STREAM_RE,
+  SUBJECT_RE,
   writeStreamMode,
 } from './app/streams.js';
-import { getAppStore } from './app/instance.js';
+import { getAppStore, setAppDeliver, setAppPublisher } from './app/instance.js';
 import {
   ApnsClient,
   decidePush,
@@ -218,6 +220,8 @@ export function createAppAdapter(
   const shared = config.shared ?? new SharedConversations();
   const topics = config.topics ?? new TopicScopeRegistry(config.push?.topic ?? null);
   const hub = new EventHub((m) => store.present(m), shared);
+  // `ncl app` commands (items close, watch guide) change messages from outside a request; they publish through here.
+  setAppPublisher((m) => hub.publishMessage(m));
   const privateTimers = new Set<NodeJS.Timeout>();
   let setupConfig: ChannelSetup | null = null;
   let server: ReturnType<typeof createAppHttpServer> | null = null;
@@ -541,12 +545,23 @@ export function createAppAdapter(
         dismiss: ['dismissed', 'Dismissed'],
         undo: ['undone', 'Undo requested'],
       };
-      const [state, label] = outcome[action];
+      const state = outcome[action][0];
+      let label = outcome[action][1];
+      // A watch-guide suggestion (`watch:<line id>`) is decided here, by the person's tap: an agent can suggest a
+      // line but never accept one.
+      const watchId = item.id.startsWith('watch:') ? item.id.slice('watch:'.length) : null;
+      if (watchId && (action === 'add' || action === 'dismiss')) {
+        const line = store.getWatchLine(watchId);
+        if (!line || line.userHandle !== device.userHandle) throw new Error('not your watch guide');
+        if (line.state === 'suggested') store.setWatchLineState(line.id, action === 'add' ? 'active' : 'declined');
+        label = action === 'add' ? 'Added to your watch guide' : 'Not this';
+      }
       let updated = store.setItemState(message.id, item.id, state, label)!;
       // A suggestion leaves Home once every item on it has been acted on.
       if (updated.category === 'suggestion' && updated.items?.every((i) => i.state)) {
         updated = store.setArchived(updated.id, true)!;
       }
+      closeSubjectIfRejected(store, updated);
       hub.publishMessage(updated);
       // The person sees a short line; the agent gets the exact item id and verb.
       const shown = `${label} · ${item.title}`.slice(0, 200);
@@ -695,6 +710,28 @@ export function createAppAdapter(
         (isCategory(content.category) ? content.category : content.failureNotice === true ? 'failed' : null);
       const senderName = typeof content.sender === 'string' ? content.sender : null;
 
+      // A subject the person closed in this conversation stays closed for 90 days, whatever the stream
+      // (app/streams.ts). Same exemptions as streams: cards never wait, briefs carry the digest.
+      const mute =
+        tagged.subject && !card && category !== 'brief' ? store.subjectMute(platformId, tagged.subject) : null;
+      if (mute) {
+        const heldId = newId('held');
+        store.insertHeld({
+          id: heldId,
+          conversationId: platformId,
+          userHandle: parsed.handle,
+          stream: tagged.stream ?? '-',
+          reason: 'muted',
+          category,
+          senderName,
+          text,
+          items,
+          subject: tagged.subject,
+        });
+        log.info('App channel: message about a closed subject held', { subject: tagged.subject });
+        return heldId;
+      }
+
       // Proactive streams: practice mode, cooldown and step-down (app/streams.ts). Cards never wait, and briefs
       // (which carry the "would have sent" digest) are only scored, never held.
       if (tagged.stream && !card && category !== 'brief') {
@@ -713,6 +750,7 @@ export function createAppAdapter(
             senderName,
             text,
             items,
+            subject: tagged.subject ?? null,
           });
           log.info('App channel: proactive message held', { stream: tagged.stream, reason: decision.reason });
           if (decision.reason === 'stepped-down') {
@@ -741,6 +779,7 @@ export function createAppAdapter(
       const stored = store.insertMessage({
         id,
         stream: tagged.stream ?? null,
+        subject: tagged.subject ?? null,
         conversationId: platformId,
         userHandle: parsed.handle,
         direction: 'out',
@@ -772,6 +811,9 @@ export function createAppAdapter(
     },
   };
 
+  setAppDeliver((conversationId, threadId, message) =>
+    adapter.deliver(conversationId, threadId, message as OutboundMessage),
+  );
   return adapter;
 }
 
@@ -779,16 +821,23 @@ export function createAppAdapter(
  * Agents may start a message with a hidden first line `<!-- kind: suggestion -->` (brief,
  * suggestion, done, failed, notice). It is stripped and stored as the message category.
  */
-export function extractCategory(text: string): { text: string; category: MessageCategory | null; stream?: string } {
+export function extractCategory(text: string): {
+  text: string;
+  category: MessageCategory | null;
+  stream?: string;
+  subject?: string;
+} {
   const m = /^\s*<!--\s*(kind\s*:[^>]*?)\s*-->[ \t]*\r?\n?/i.exec(text);
   if (!m) return { text, category: null };
   const fields = parseHeaderFields(m[1]);
   const kind = (fields.kind ?? '').toLowerCase();
   const stream = (fields.stream ?? '').toLowerCase();
+  const subject = fields.subject ?? '';
   return {
     text: text.slice(m[0].length),
     category: isCategory(kind) ? kind : null,
     ...(STREAM_RE.test(stream) ? { stream } : {}),
+    ...(SUBJECT_RE.test(subject) ? { subject } : {}),
   };
 }
 

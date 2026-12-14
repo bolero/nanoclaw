@@ -164,6 +164,34 @@ stream's mode. In `deliver`:
   reach (approval-gated for agents); `ncl app streams practice --stream <s>` narrows it (open). Going live restarts
   the outcome window.
 
+### Subjects
+
+A message may also name what it is about: `<!-- kind: suggestion; stream: bono.trip-mail; subject: japan-trip -->`
+(`[A-Za-z0-9][A-Za-z0-9._:-]{1,79}`, case kept so a Space id like `spc_…` works). It is stored on the message
+(`subject`). When the person turns a subject down in one conversation (a Not useful tap on a message about it, or
+every item on it dismissed, dropped or stopped), the subject is closed there for 90 days (`subject_mutes`): messages
+about it are held with reason `muted`, whatever their stream, and left out of `ncl app practice` unless `--all`. Taking
+the Not useful tap back reopens it. Cards and briefs are exempt, as with streams. `ncl app subjects` lists closed
+subjects; `ncl app subjects close --subject <s> [--user <h>]` closes one (open); `ncl app subjects reopen` widens
+reach and is approval-gated for agents.
+
+### Open items
+
+`ncl app items [--days 14]` lists item buttons nobody pressed on messages still on Home (items whose only button is
+Undo are left out). An agent that sees one was handled at its source runs `ncl app items close --message <id> --item
+<id> --why <text>`: the item gets state `resolved` with that label on every device, counts as neither a hit nor a
+miss, and a suggestion with every item handled leaves Home. Agents see only their own conversations.
+
+### Watch guide
+
+Each person's watch guide is a list of lines in their words on what to look out for and what to skip (`watch_lines`),
+optionally with a last day. `ncl app watch [--user <h>]` lists active lines (person's own first) and suggestions still
+waiting; agents see the people they talk to. `ncl app watch suggest --user <h> --text <line> [--until] [--why]` posts
+a suggestion in the agent's chat with that person, an item `watch:<id>` with **Add** and **Not this**. Only the
+person's tap decides it (the host applies it in the item handler, and only the line's own person may): Add makes it
+active, Not this declines it, and the same words can't be suggested again for 90 days. At most 3 suggestions wait per
+person. `ncl app watch add` (host only) writes a line directly; `ncl app watch remove --id` takes one out.
+
 ## Dashboard boards
 
 `GET /v1/dashboard` returns the boards from the collector file (`scripts/dashboard-feed.ts`, configured by home.yaml

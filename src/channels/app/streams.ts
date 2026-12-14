@@ -14,12 +14,18 @@
  *   practice narrows it and is open.
  *
  * State: data/app-streams.json, read live.
+ *
+ * **Subjects.** A message may also name what it is about: `<!-- kind: suggestion; stream: bono.trip-mail;
+ * subject: japan-trip -->` (a Space id when one exists, else a short slug). When the person closes a subject
+ * (Not useful on a message about it, or every item on it dismissed, dropped or stopped), messages about that subject
+ * in that conversation are held as `muted` for 90 days, whatever their stream, so it doesn't come back reworded.
  */
 import fs from 'fs';
 import path from 'path';
 
 import { DATA_DIR } from '../../config.js';
 import { log } from '../../log.js';
+import { STREAM_MISS_STATES, type AppMessage, type AppStore, type SubjectMute } from './store.js';
 
 export type StreamMode = 'live' | 'practice';
 
@@ -38,6 +44,9 @@ export const STEP_DOWN_WINDOW_DAYS = 21;
 export const STEP_DOWN_MIN_OUTCOMES = 15;
 export const STEP_DOWN_HIT_RATE = 0.5;
 export const COOLDOWN_DAYS = 3;
+/** A subject: a Space id (`spc_…`) or a slug; case is kept because Space ids are case-sensitive. */
+export const SUBJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,79}$/;
+export const SUBJECT_MUTE_DAYS = 90;
 const DAY = 86_400_000;
 
 export interface StreamOutcomes {
@@ -132,4 +141,29 @@ export function parseHeaderFields(body: string): Record<string, string> {
     if (m) out[m[1].toLowerCase()] = m[2];
   }
   return out;
+}
+
+/**
+ * Close the message's subject when the person turned it down: a Not useful tap, or every item handled and none
+ * taken up. Returns the new mute, if any.
+ */
+export function closeSubjectIfRejected(store: AppStore, m: AppMessage, now = new Date()): SubjectMute | null {
+  if (!m.subject || m.direction !== 'out') return null;
+  let reason: string | null = null;
+  if (m.feedback === 'not_useful') reason = `Not useful on ${m.id}`;
+  else if (m.items?.length && m.items.every((i) => i.state && STREAM_MISS_STATES.has(i.state)))
+    reason = `every item turned down on ${m.id}`;
+  if (!reason) return null;
+  const until = new Date(now.getTime() + SUBJECT_MUTE_DAYS * DAY).toISOString();
+  const mute = store.muteSubject(m.conversationId, m.subject, until, reason);
+  log.info('App channel: subject closed', { subject: m.subject, reason });
+  return mute;
+}
+
+/** Lift a mute that came from this message's Not useful tap once the tap is taken back. */
+export function reopenSubjectIfTapCleared(store: AppStore, m: AppMessage): boolean {
+  if (!m.subject || m.feedback === 'not_useful') return false;
+  const mute = store.subjectMute(m.conversationId, m.subject);
+  if (!mute || mute.reason !== `Not useful on ${m.id}`) return false;
+  return store.unmuteSubject(m.conversationId, m.subject);
 }

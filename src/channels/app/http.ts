@@ -30,6 +30,7 @@ import path from 'path';
 import { log } from '../../log.js';
 import { HestiaUnavailable } from './hestia.js';
 import { SharedConversations } from './shared.js';
+import { closeSubjectIfRejected, reopenSubjectIfTapCleared } from './streams.js';
 import { TopicScopeRegistry } from './topics.js';
 import {
   FEEDBACK_VALUES,
@@ -377,6 +378,7 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
         throw new HttpError(400, 'value must be useful, not_useful or clear');
       }
       const updated = deps.store.setFeedback(message.id, value as Feedback | null)!;
+      if (!closeSubjectIfRejected(deps.store, updated)) reopenSubjectIfTapCleared(deps.store, updated);
       hub.publishMessage(updated);
       return json(res, 200, { message: updated });
     }

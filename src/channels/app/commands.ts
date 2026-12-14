@@ -9,8 +9,11 @@
  *   ncl app avatar --agent <folder> [--file <image>] [--color <#rrggbb>]
  *   ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>]
  *   ncl app feedback [--days 7] [--user <handle>]   (agents: own conversations only)
- *   ncl app streams | streams live --stream <s> | streams practice --stream <s> | practice [--days 1]
+ *   ncl app streams | streams live --stream <s> | streams practice --stream <s> | practice [--days 1] [--all]
  *       (proactive streams, see streams.ts; `live` is approval-gated for agents)
+ *   ncl app subjects | subjects close --subject <s> | subjects reopen --subject <s>   (reopen: approval for agents)
+ *   ncl app items [--days 14] | items close --message <id> --item <id> --why <text>
+ *   ncl app watch | watch suggest --user <h> --text <t> | watch add (host) | watch remove --id <id>
  */
 import { randomUUID } from 'crypto';
 import fs from 'fs';
@@ -31,15 +34,19 @@ import { projectDestinationsToSessions } from '../../cli/resources/destinations.
 import { addMember } from '../../modules/permissions/db/agent-group-members.js';
 import { upsertUser } from '../../modules/permissions/db/users.js';
 import { resolveWiringDefaults } from '../channel-defaults.js';
-import { agentConversationId, FOLDER_RE, homeConversationId, parseHandle } from './ids.js';
+import { agentConversationId, FOLDER_RE, homeConversationId, parseConversationId, parseHandle } from './ids.js';
 import { getChannelAdapter } from '../channel-registry.js';
-import { getAppStore } from './instance.js';
+import { TIMEZONE } from '../../config.js';
+import { appDeliver, getAppStore, publishAppMessage } from './instance.js';
+import type { WatchLine } from './store.js';
 import { formatFeedback, summarizeFeedback } from './feedback.js';
 import {
   outcomeWindowStart,
   readStreams,
   STEP_DOWN_WINDOW_DAYS,
   STREAM_RE,
+  SUBJECT_MUTE_DAYS,
+  SUBJECT_RE,
   writeStreamMode,
   type StreamMode,
 } from './streams.js';
@@ -492,23 +499,21 @@ register({
 register({
   name: 'app-practice',
   description:
-    'Proactive messages that were kept instead of sent (stream in practice, new, cooling down after Not useful, or stepped down), for the evening digest\'s "Would have sent" section. An agent sees only its own conversations. Usage: ncl app practice [--days 1]',
+    'Proactive messages that were kept instead of sent (stream in practice, new, cooling down after Not useful, or stepped down), for the evening digest\'s "Would have sent" section. Messages about a closed subject are left out unless --all. An agent sees only its own conversations. Usage: ncl app practice [--days 1] [--all]',
   access: 'open',
   resource: 'streams',
   parseArgs: (raw) => {
     const days = Number(str(raw, 'days', false) ?? 1);
     if (!Number.isInteger(days) || days < 1 || days > 30) throw new Error('--days must be 1..30');
-    return { days };
+    return { days, all: raw.all === true || raw.all === 'true' };
   },
-  handler: async ({ days }: { days: number }, ctx) => {
-    let scope: string[] | undefined;
-    if (ctx.caller === 'agent') {
-      const groups = await getMessagingGroupsByAgentGroup(ctx.agentGroupId);
-      scope = groups.filter((g) => g.channel_type === CHANNEL).map((g) => g.platform_id);
-    }
+  handler: async ({ days, all }: { days: number; all: boolean }, ctx) => {
+    const scope = await agentScope(ctx);
     const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    // Messages about a subject the person closed stay out of the digest unless asked for (--all).
     return getAppStore()
       .heldSince(since, scope)
+      .filter((h) => all || h.reason !== 'muted')
       .map((h) => ({
         stream: h.stream,
         reason: h.reason,
@@ -527,4 +532,301 @@ register({
           )
           .join('\n\n')
       : 'Nothing held.',
+});
+
+// ── Shared scope helpers ──
+
+/** An agent's own app conversations; undefined for the host (everything). */
+async function agentScope(ctx: { caller: string; agentGroupId?: string }): Promise<string[] | undefined> {
+  if (ctx.caller !== 'agent') return undefined;
+  const groups = await getMessagingGroupsByAgentGroup(ctx.agentGroupId!);
+  return groups.filter((g) => g.channel_type === CHANNEL).map((g) => g.platform_id);
+}
+
+/** People an agent talks to in the app (from its conversation ids); undefined for the host. */
+async function agentHandles(ctx: { caller: string; agentGroupId?: string }): Promise<string[] | undefined> {
+  const scope = await agentScope(ctx);
+  if (!scope) return undefined;
+  return [...new Set(scope.map((c) => parseConversationId(c)?.handle).filter((h): h is string => !!h))];
+}
+
+function by(ctx: { caller: string; agentGroupId?: string }): string {
+  return ctx.caller === 'agent' ? `agent ${ctx.agentGroupId}` : 'host';
+}
+
+/** YYYY-MM-DD today in the install timezone. */
+function today(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE }).format(new Date());
+}
+
+function subjectArg(raw: Record<string, unknown>): string {
+  const s = String(raw.subject ?? '');
+  if (!SUBJECT_RE.test(s)) throw new Error('--subject must be a Space id or a slug like "japan-trip"');
+  return s;
+}
+
+/** Conversations a subject command acts on: --conversation (host) or --user among the agent's own. */
+async function subjectConversations(
+  raw: { conversation?: string; user?: string },
+  ctx: { caller: string; agentGroupId?: string },
+): Promise<string[]> {
+  const scope = await agentScope(ctx);
+  let picked: string[];
+  if (raw.conversation) picked = [raw.conversation];
+  else if (scope) picked = scope;
+  else throw new Error('--conversation is required from the host');
+  if (raw.user) picked = picked.filter((c) => parseConversationId(c)?.handle === raw.user);
+  if (scope) picked = picked.filter((c) => scope.includes(c));
+  if (picked.length === 0) throw new Error('no matching app conversation');
+  return picked;
+}
+
+// ── Closed subjects (streams.ts) ──
+
+register({
+  name: 'app-subjects',
+  description:
+    'Subjects people closed (Not useful, or every item turned down) and until when: messages about them (the `subject:` in the hidden kind line) are held for 90 days. Check before raising something again under a new name. An agent sees only its own conversations. Usage: ncl app subjects',
+  access: 'open',
+  resource: 'streams',
+  parseArgs: () => ({}),
+  handler: async (_args: Record<string, never>, ctx) => getAppStore().subjectMutes(await agentScope(ctx)),
+  formatHuman: (rows: Array<{ conversationId: string; subject: string; until: string; reason: string }>) =>
+    rows.length
+      ? rows.map((r) => `${r.subject} (${r.conversationId}) until ${r.until.slice(0, 10)}: ${r.reason}`).join('\n')
+      : 'No closed subjects.',
+});
+
+register({
+  name: 'app-subjects-close',
+  description:
+    'Close a subject when a person says to drop it: messages about it are held for 90 days. Narrows reach, so any agent may do it. Usage: ncl app subjects close --subject <s> [--user <handle>] [--reason <text>] (host: --conversation <id>)',
+  access: 'open',
+  resource: 'streams',
+  parseArgs: (raw) => ({
+    subject: subjectArg(raw),
+    conversation: str(raw, 'conversation', false),
+    user: raw.user !== undefined ? handleArg(raw) : undefined,
+    reason: str(raw, 'reason', false),
+  }),
+  handler: async (args: { subject: string; conversation?: string; user?: string; reason?: string }, ctx) => {
+    const until = new Date(Date.now() + SUBJECT_MUTE_DAYS * 86_400_000).toISOString();
+    return (await subjectConversations(args, ctx)).map((c) =>
+      getAppStore().muteSubject(c, args.subject, until, args.reason ?? `closed by ${by(ctx)}`),
+    );
+  },
+});
+
+register({
+  name: 'app-subjects-reopen',
+  description:
+    'Reopen a closed subject so messages about it are sent again. Widens reach, so agents need the owner to approve. Usage: ncl app subjects reopen --subject <s> [--user <handle>] (host: --conversation <id>)',
+  access: 'approval',
+  resource: 'streams',
+  parseArgs: (raw) => ({
+    subject: subjectArg(raw),
+    conversation: str(raw, 'conversation', false),
+    user: raw.user !== undefined ? handleArg(raw) : undefined,
+  }),
+  preApproval: async (raw) =>
+    `Reopen the closed subject "${subjectArg(raw)}": messages about it will be sent again instead of held.`,
+  handler: async (args: { subject: string; conversation?: string; user?: string }, ctx) => {
+    const reopened = (await subjectConversations(args, ctx)).filter((c) =>
+      getAppStore().unmuteSubject(c, args.subject),
+    );
+    return { reopened };
+  },
+});
+
+// ── Open items: close the ones already handled at their source ──
+
+register({
+  name: 'app-items',
+  description:
+    'Item buttons nobody has pressed yet on messages still on Home (Undo-only items left out), oldest first, with message and item ids. Check each against its source (sent mail, Reminders, OmniFocus, the bill) and close the ones already handled with `ncl app items close`. An agent sees only its own conversations. Usage: ncl app items [--days 14]',
+  access: 'open',
+  resource: 'items',
+  parseArgs: (raw) => {
+    const days = Number(str(raw, 'days', false) ?? 14);
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error('--days must be 1..90');
+    return { days };
+  },
+  handler: async ({ days }: { days: number }, ctx) =>
+    getAppStore().openItems(new Date(Date.now() - days * 86_400_000).toISOString(), await agentScope(ctx)),
+  formatHuman: (rows: Array<{ messageId: string; itemId: string; title: string; createdAt: string }>) =>
+    rows.length
+      ? rows.map((r) => `${r.createdAt.slice(0, 10)} ${r.messageId} ${r.itemId}: ${r.title}`).join('\n')
+      : 'No open items.',
+});
+
+register({
+  name: 'app-items-close',
+  description:
+    'Mark an item as already handled at its source (you saw the reply in Gmail, the reminder ticked, the bill paid), so it stops waiting on every device. --why is shown on the item ("Replied in Gmail"). Counts as neither a hit nor a miss. Only for things you checked, never a guess. Usage: ncl app items close --message <id> --item <id> --why <text>',
+  access: 'open',
+  resource: 'items',
+  parseArgs: (raw) => {
+    const why = str(raw, 'why')!.trim();
+    if (!why || why.length > 80) throw new Error('--why must be 1..80 characters');
+    return { message: str(raw, 'message')!, item: str(raw, 'item')!, why };
+  },
+  handler: async ({ message, item, why }: { message: string; item: string; why: string }, ctx) => {
+    const store = getAppStore();
+    const m = store.getMessage(message);
+    const scope = await agentScope(ctx);
+    if (!m || m.direction !== 'out' || (scope && !scope.includes(m.conversationId))) throw new Error('no such message');
+    const it = m.items?.find((i) => i.id === item);
+    if (!it) throw new Error('no such item on that message');
+    if (it.state) throw new Error(`already handled (${it.state})`);
+    let updated = store.setItemState(m.id, it.id, 'resolved', why)!;
+    if (updated.category === 'suggestion' && updated.items?.every((i) => i.state)) {
+      updated = store.setArchived(updated.id, true)!;
+    }
+    publishAppMessage(updated);
+    return { message: updated.id, item: it.id, state: 'resolved', archived: !!updated.archivedAt };
+  },
+});
+
+// ── Watch guide: what agents should look out for, in each person's words ──
+
+const WATCH_DECLINE_DAYS = 90;
+const WATCH_OPEN_SUGGESTIONS = 3;
+
+function untilArg(raw: Record<string, unknown>): string | null {
+  const u = str(raw, 'until', false);
+  if (u === undefined) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(u)) throw new Error('--until must be YYYY-MM-DD');
+  return u;
+}
+
+function watchTextArg(raw: Record<string, unknown>): string {
+  const t = str(raw, 'text')!.trim().replace(/\s+/g, ' ');
+  if (t.length < 3 || t.length > 200) throw new Error('--text must be 3..200 characters');
+  return t;
+}
+
+register({
+  name: 'app-watch',
+  description:
+    "The watch guide: each person's lines on what to look out for and what to skip (their own first), plus suggestions still waiting for their tap. Read it before every proactive run and follow it: a person's line beats your own judgment. An agent sees the people it talks to. Usage: ncl app watch [--user <handle>]",
+  access: 'open',
+  resource: 'watch',
+  parseArgs: (raw) => ({ user: raw.user !== undefined ? handleArg(raw) : undefined }),
+  handler: async ({ user }: { user?: string }, ctx) => {
+    const handles = await agentHandles(ctx);
+    let list = handles ?? (user ? [user] : []);
+    if (!handles && !user) throw new Error('--user is required from the host');
+    if (user) list = list.filter((h) => h === user);
+    return getAppStore().watchLines(list, today());
+  },
+  formatHuman: (rows: WatchLine[]) =>
+    rows.length
+      ? rows
+          .map(
+            (l) =>
+              `${l.userHandle}: ${l.state === 'suggested' ? '(suggested, waiting) ' : ''}${l.text}${l.until ? ` (until ${l.until})` : ''} [${l.id}${l.source === 'person' ? '' : `, from ${l.source}`}]`,
+          )
+          .join('\n')
+      : 'The watch guide is empty.',
+});
+
+register({
+  name: 'app-watch-suggest',
+  description:
+    'Suggest a line for a person\'s watch guide, e.g. after they say "tell me when Dana replies about the lease". It reaches them as a card with Add and Not this; nothing is used until they tap Add. A line they turned down can\'t be suggested again for 90 days, and at most 3 wait at once. Usage: ncl app watch suggest --user <handle> --text <line> [--until YYYY-MM-DD] [--why <text>] (host: --agent <folder>)',
+  access: 'open',
+  resource: 'watch',
+  parseArgs: (raw) => {
+    const agent = str(raw, 'agent', false);
+    if (agent !== undefined && !FOLDER_RE.test(agent)) throw new Error('--agent must be an agent group folder');
+    const why = str(raw, 'why', false)?.trim().slice(0, 200);
+    return { user: handleArg(raw), text: watchTextArg(raw), until: untilArg(raw), why, agent };
+  },
+  handler: async (args: { user: string; text: string; until: string | null; why?: string; agent?: string }, ctx) => {
+    const store = getAppStore();
+    const scope = await agentScope(ctx);
+    let conversation: string;
+    let source = 'host';
+    if (scope) {
+      const own = scope.find((c) => {
+        const p = parseConversationId(c);
+        return p?.handle === args.user && p.folder;
+      });
+      if (!own) throw new Error(`you have no app chat with ${args.user}`);
+      conversation = own;
+      source = (ctx.caller === 'agent' ? (await getAgentGroup(ctx.agentGroupId))?.name : null) ?? 'agent';
+    } else {
+      if (!args.agent) throw new Error('--agent is required from the host');
+      conversation = agentConversationId(args.user, args.agent);
+      if (!(await getMessagingGroupByPlatform(CHANNEL, conversation)))
+        throw new Error(`no app chat with ${args.agent} for ${args.user}`);
+    }
+    if (store.liveWatchLine(args.user, args.text)) throw new Error('that line is already in the guide or waiting');
+    const declined = store.declinedWatchLine(
+      args.user,
+      args.text,
+      new Date(Date.now() - WATCH_DECLINE_DAYS * 86_400_000).toISOString(),
+    );
+    if (declined) throw new Error(`turned down on ${declined.decidedAt?.slice(0, 10)}; don't suggest it again yet`);
+    const waiting = store.watchLines([args.user], today()).filter((l) => l.state === 'suggested').length;
+    if (waiting >= WATCH_OPEN_SUGGESTIONS) throw new Error(`${waiting} suggestions already wait for ${args.user}`);
+
+    const deliver = appDeliver();
+    const line = store.addWatchLine({
+      userHandle: args.user,
+      text: args.text,
+      until: args.until,
+      state: 'suggested',
+      source,
+      why: args.why,
+    });
+    const body = `Add this to your watch guide?${args.why ? `\n\n${args.why}` : ''}`;
+    await deliver(conversation, null, {
+      kind: 'chat',
+      content: {
+        text: body,
+        category: 'suggestion',
+        items: [
+          {
+            id: `watch:${line.id}`,
+            title: args.text,
+            ...(args.until ? { detail: `Until ${args.until}` } : {}),
+            actions: ['add', 'dismiss'],
+          },
+        ],
+      },
+    });
+    return line;
+  },
+});
+
+register({
+  name: 'app-watch-add',
+  description:
+    "Add a line to a person's watch guide in their own words (operator only; agents suggest). Usage: ncl app watch add --user <handle> --text <line> [--until YYYY-MM-DD]",
+  access: 'open',
+  hostOnly: true,
+  resource: 'app',
+  parseArgs: (raw) => ({ user: handleArg(raw), text: watchTextArg(raw), until: untilArg(raw) }),
+  handler: async ({ user, text, until }: { user: string; text: string; until: string | null }) => {
+    const store = getAppStore();
+    if (store.liveWatchLine(user, text)) throw new Error('that line is already in the guide or waiting');
+    return store.addWatchLine({ userHandle: user, text, until, state: 'active', source: 'person' });
+  },
+});
+
+register({
+  name: 'app-watch-remove',
+  description:
+    "Take a line out of a person's watch guide when they ask (or withdraw a suggestion). Usage: ncl app watch remove --id <watch id>",
+  access: 'open',
+  resource: 'watch',
+  parseArgs: (raw) => ({ id: str(raw, 'id')! }),
+  handler: async ({ id }: { id: string }, ctx) => {
+    const store = getAppStore();
+    const line = store.getWatchLine(id);
+    const handles = await agentHandles(ctx);
+    if (!line || (handles && !handles.includes(line.userHandle))) throw new Error('no such line');
+    return store.setWatchLineState(id, 'removed');
+  },
 });

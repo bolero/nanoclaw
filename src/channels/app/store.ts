@@ -56,8 +56,11 @@ export interface ActionItem {
   /** The concrete next step the agent offers ("I can draft the email"). */
   next?: string;
   actions: ItemAction[];
-  /** Set when the person acts: done, snoozed, dropped, stopped, sent (next/add), dismissed. */
-  state?: 'done' | 'snoozed' | 'dropped' | 'stopped' | 'sent' | 'dismissed' | 'undone';
+  /**
+   * Set when the person acts: done, snoozed, dropped, stopped, sent (next/add), dismissed. `resolved` is set by an
+   * agent that saw the item handled at its source (replied in Gmail, ticked in Reminders): neither a hit nor a miss.
+   */
+  state?: 'done' | 'snoozed' | 'dropped' | 'stopped' | 'sent' | 'dismissed' | 'undone' | 'resolved';
   stateLabel?: string;
   stateAt?: string;
 }
@@ -91,6 +94,8 @@ export interface AppMessage {
   feedback: Feedback | null;
   /** Set when the person archived it from Home (swipe) or every item on a suggestion was handled. */
   archivedAt: string | null;
+  /** What it is about, from the hidden kind line (`subject: japan-trip`); see subjects in streams.ts. */
+  subject: string | null;
   createdAt: string;
   updatedAt: string;
   /** Set only while a private text is held in memory: clients must drop the text then and never save it. */
@@ -110,7 +115,46 @@ export interface HeldMessage {
   senderName: string | null;
   text: string;
   items: ActionItem[] | null;
+  subject?: string | null;
   createdAt: string;
+}
+
+/** A subject a person closed in one conversation: messages about it are held until `until`. */
+export interface SubjectMute {
+  conversationId: string;
+  subject: string;
+  until: string;
+  reason: string;
+  createdAt: string;
+}
+
+/** An item button nobody has pressed yet, for agents to check against its source. */
+export interface OpenItem {
+  messageId: string;
+  conversationId: string;
+  userHandle: string;
+  itemId: string;
+  title: string;
+  detail: string | null;
+  sender: string | null;
+  createdAt: string;
+}
+
+export type WatchLineState = 'active' | 'suggested' | 'declined' | 'removed';
+
+/** One line of a person's watch guide: what agents should look out for, in the person's words. */
+export interface WatchLine {
+  id: string;
+  userHandle: string;
+  text: string;
+  /** Last day it applies (YYYY-MM-DD), or null. */
+  until: string | null;
+  state: WatchLineState;
+  /** 'person' or the suggesting agent's name. */
+  source: string;
+  why: string | null;
+  createdAt: string;
+  decidedAt: string | null;
 }
 
 export interface StreamOutcomeCounts {
@@ -177,6 +221,7 @@ interface MessageRow {
   feedback: string | null;
   feedback_at: string | null;
   archived_at: string | null;
+  subject?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -257,6 +302,27 @@ CREATE TABLE IF NOT EXISTS held_messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS held_messages_created ON held_messages (created_at);
+CREATE TABLE IF NOT EXISTS subject_mutes (
+  conversation_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  until TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, subject)
+);
+CREATE TABLE IF NOT EXISTS watch_lines (
+  id TEXT PRIMARY KEY,
+  user_handle TEXT NOT NULL,
+  text TEXT NOT NULL,
+  norm TEXT NOT NULL,
+  until TEXT,
+  state TEXT NOT NULL,
+  source TEXT NOT NULL,
+  why TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS watch_lines_user ON watch_lines (user_handle, state);
 CREATE TABLE IF NOT EXISTS counters (
   name TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -320,6 +386,9 @@ export class AppStore {
       this.db.exec('ALTER TABLE messages ADD COLUMN stream TEXT');
       this.db.exec('CREATE INDEX IF NOT EXISTS messages_stream ON messages (stream, created_at)');
     }
+    if (!mcols.some((c) => c.name === 'subject')) this.db.exec('ALTER TABLE messages ADD COLUMN subject TEXT');
+    const hcols = this.db.prepare('PRAGMA table_info(held_messages)').all() as Array<{ name: string }>;
+    if (!hcols.some((c) => c.name === 'subject')) this.db.exec('ALTER TABLE held_messages ADD COLUMN subject TEXT');
   }
 
   close(): void {
@@ -506,12 +575,16 @@ export class AppStore {
   // ── Messages ──
 
   insertMessage(
-    msg: Omit<AppMessage, 'rev' | 'updatedAt' | 'createdAt' | 'category' | 'items' | 'feedback' | 'archivedAt'> & {
+    msg: Omit<
+      AppMessage,
+      'rev' | 'updatedAt' | 'createdAt' | 'category' | 'items' | 'feedback' | 'archivedAt' | 'subject'
+    > & {
       createdAt?: string;
       category?: MessageCategory | null;
       items?: ActionItem[] | null;
       /** Proactive stream the message belongs to (see streams.ts). */
       stream?: string | null;
+      subject?: string | null;
     },
   ): AppMessage {
     const createdAt = msg.createdAt ?? new Date().toISOString();
@@ -519,8 +592,9 @@ export class AppStore {
     this.db
       .prepare(
         `INSERT INTO messages (id, rev, conversation_id, user_handle, direction, kind, text, card_json,
-                               files_json, sender_name, failure, category, items_json, stream, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               files_json, sender_name, failure, category, items_json, stream, subject, created_at,
+                               updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         msg.id,
@@ -537,6 +611,7 @@ export class AppStore {
         msg.category ?? null,
         msg.items?.length ? JSON.stringify(msg.items) : null,
         msg.stream ?? null,
+        msg.subject ?? null,
         createdAt,
         createdAt,
       );
@@ -551,7 +626,7 @@ export class AppStore {
     this.db
       .prepare(
         `INSERT INTO held_messages (id, conversation_id, user_handle, stream, reason, category, sender_name, text,
-                                    items_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                    items_json, subject, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         h.id,
@@ -563,6 +638,7 @@ export class AppStore {
         h.senderName,
         h.text,
         h.items?.length ? JSON.stringify(h.items) : null,
+        h.subject ?? null,
         createdAt,
       );
     return { ...h, createdAt };
@@ -585,6 +661,7 @@ export class AppStore {
       senderName: r.sender_name,
       text: r.text!,
       items: r.items_json ? (JSON.parse(r.items_json) as ActionItem[]) : null,
+      subject: r.subject ?? null,
       createdAt: r.created_at!,
     }));
   }
@@ -632,6 +709,172 @@ export class AppStore {
       by.set(r.stream, e);
     }
     return [...by.values()].sort((a, b) => a.stream.localeCompare(b.stream));
+  }
+
+  // ── Closed subjects (streams.ts) ──
+
+  /** Hold messages about `subject` in this conversation until `until` (replaces an earlier mute). */
+  muteSubject(conversationId: string, subject: string, until: string, reason: string): SubjectMute {
+    const createdAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO subject_mutes (conversation_id, subject, until, reason, created_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (conversation_id, subject) DO UPDATE SET until = excluded.until, reason = excluded.reason,
+                                                               created_at = excluded.created_at`,
+      )
+      .run(conversationId, subject, until, reason, createdAt);
+    return { conversationId, subject, until, reason, createdAt };
+  }
+
+  unmuteSubject(conversationId: string, subject: string): boolean {
+    return (
+      this.db
+        .prepare('DELETE FROM subject_mutes WHERE conversation_id = ? AND subject = ?')
+        .run(conversationId, subject).changes > 0
+    );
+  }
+
+  /** The mute on `subject` in this conversation, if it has not run out. */
+  subjectMute(conversationId: string, subject: string, now = new Date().toISOString()): SubjectMute | null {
+    const r = this.db
+      .prepare('SELECT * FROM subject_mutes WHERE conversation_id = ? AND subject = ? AND until > ?')
+      .get(conversationId, subject, now) as Record<string, string> | undefined;
+    return r ? toMute(r) : null;
+  }
+
+  /** Mutes still running, newest first, optionally limited to some conversations. */
+  subjectMutes(conversationIds?: string[], now = new Date().toISOString()): SubjectMute[] {
+    if (conversationIds && conversationIds.length === 0) return [];
+    const scope = conversationIds ? `AND conversation_id IN (${conversationIds.map(() => '?').join(',')})` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM subject_mutes WHERE until > ? ${scope} ORDER BY created_at DESC`)
+      .all(now, ...(conversationIds ?? [])) as Array<Record<string, string>>;
+    return rows.map(toMute);
+  }
+
+  // ── Open items (agents close the ones already handled at their source) ──
+
+  /**
+   * Item buttons nobody has pressed, on agent messages since `since` that are still on Home, oldest first.
+   * Items whose only button is Undo are reports, not asks, and are left out.
+   */
+  openItems(since: string, conversationIds?: string[]): OpenItem[] {
+    if (conversationIds && conversationIds.length === 0) return [];
+    const scope = conversationIds ? `AND conversation_id IN (${conversationIds.map(() => '?').join(',')})` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages WHERE direction = 'out' AND items_json IS NOT NULL AND archived_at IS NULL
+           AND created_at >= ? ${scope} ORDER BY created_at ASC`,
+      )
+      .all(since, ...(conversationIds ?? [])) as MessageRow[];
+    const out: OpenItem[] = [];
+    for (const row of rows) {
+      const m = toMessage(row);
+      for (const it of m.items ?? []) {
+        if (it.state || it.actions.every((a) => a === 'undo')) continue;
+        out.push({
+          messageId: m.id,
+          conversationId: m.conversationId,
+          userHandle: m.userHandle,
+          itemId: it.id,
+          title: it.title,
+          detail: it.detail ?? null,
+          sender: m.senderName,
+          createdAt: m.createdAt,
+        });
+      }
+    }
+    return out;
+  }
+
+  // ── Watch guide ──
+
+  addWatchLine(l: {
+    userHandle: string;
+    text: string;
+    until?: string | null;
+    state: 'active' | 'suggested';
+    source: string;
+    why?: string | null;
+  }): WatchLine {
+    const line: WatchLine = {
+      id: newId('watch'),
+      userHandle: l.userHandle,
+      text: l.text,
+      until: l.until ?? null,
+      state: l.state,
+      source: l.source,
+      why: l.why ?? null,
+      createdAt: new Date().toISOString(),
+      decidedAt: l.state === 'active' ? new Date().toISOString() : null,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO watch_lines (id, user_handle, text, norm, until, state, source, why, created_at, decided_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        line.id,
+        line.userHandle,
+        line.text,
+        normalizeWatchText(line.text),
+        line.until,
+        line.state,
+        line.source,
+        line.why,
+        line.createdAt,
+        line.decidedAt,
+      );
+    return line;
+  }
+
+  getWatchLine(id: string): WatchLine | null {
+    const r = this.db.prepare('SELECT * FROM watch_lines WHERE id = ?').get(id) as Record<string, string> | undefined;
+    return r ? toWatchLine(r) : null;
+  }
+
+  setWatchLineState(id: string, state: WatchLineState): WatchLine | null {
+    this.db
+      .prepare('UPDATE watch_lines SET state = ?, decided_at = ? WHERE id = ?')
+      .run(state, new Date().toISOString(), id);
+    return this.getWatchLine(id);
+  }
+
+  /**
+   * Lines for some people: active ones that have not run out (`until` is today or later) and open suggestions.
+   * `today` is YYYY-MM-DD in the install timezone.
+   */
+  watchLines(handles: string[], today: string): WatchLine[] {
+    if (handles.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM watch_lines WHERE user_handle IN (${handles.map(() => '?').join(',')})
+           AND state IN ('active', 'suggested') AND (until IS NULL OR until >= ?)
+         ORDER BY CASE source WHEN 'person' THEN 0 ELSE 1 END, created_at ASC`,
+      )
+      .all(...handles, today) as Array<Record<string, string>>;
+    return rows.map(toWatchLine);
+  }
+
+  /** A line with the same words this person declined since `since`, if any. */
+  declinedWatchLine(userHandle: string, text: string, since: string): WatchLine | null {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM watch_lines WHERE user_handle = ? AND norm = ? AND state = 'declined' AND decided_at >= ?
+         ORDER BY decided_at DESC LIMIT 1`,
+      )
+      .get(userHandle, normalizeWatchText(text), since) as Record<string, string> | undefined;
+    return r ? toWatchLine(r) : null;
+  }
+
+  /** An active or suggested line with the same words, if any. */
+  liveWatchLine(userHandle: string, text: string): WatchLine | null {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM watch_lines WHERE user_handle = ? AND norm = ? AND state IN ('active', 'suggested') LIMIT 1`,
+      )
+      .get(userHandle, normalizeWatchText(text)) as Record<string, string> | undefined;
+    return r ? toWatchLine(r) : null;
   }
 
   /** Hold the real text of a message in memory until `expiresAt` (ms). */
@@ -952,6 +1195,7 @@ function toMessage(row: MessageRow): AppMessage {
     category: MESSAGE_CATEGORIES.includes(row.category as MessageCategory) ? (row.category as MessageCategory) : null,
     items: row.items_json ? (JSON.parse(row.items_json) as ActionItem[]) : null,
     archivedAt: row.archived_at,
+    subject: row.subject ?? null,
     feedback: FEEDBACK_VALUES.includes(row.feedback as Feedback) ? (row.feedback as Feedback) : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -963,4 +1207,36 @@ function mineClause(sharedIds: readonly string[]): string {
   return sharedIds.length
     ? `(user_handle = ? OR conversation_id IN (${sharedIds.map(() => '?').join(', ')}))`
     : 'user_handle = ?';
+}
+
+function toMute(r: Record<string, string>): SubjectMute {
+  return {
+    conversationId: r.conversation_id,
+    subject: r.subject,
+    until: r.until,
+    reason: r.reason,
+    createdAt: r.created_at,
+  };
+}
+
+function toWatchLine(r: Record<string, string | null>): WatchLine {
+  return {
+    id: r.id!,
+    userHandle: r.user_handle!,
+    text: r.text!,
+    until: r.until ?? null,
+    state: r.state as WatchLineState,
+    source: r.source!,
+    why: r.why ?? null,
+    createdAt: r.created_at!,
+    decidedAt: r.decided_at ?? null,
+  };
+}
+
+/** Same words for the 90-day "don't suggest again" check: lowercase, letters and digits only. */
+export function normalizeWatchText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 }
