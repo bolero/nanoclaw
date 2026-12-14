@@ -30,6 +30,7 @@ import path from 'path';
 import { log } from '../../log.js';
 import { HestiaUnavailable } from './hestia.js';
 import { SharedConversations } from './shared.js';
+import { richActions, type RichAction } from './rich.js';
 import { closeSubjectIfRejected, reopenSubjectIfTapCleared } from './streams.js';
 import { TopicScopeRegistry } from './topics.js';
 import {
@@ -74,6 +75,8 @@ export interface AppApiDeps {
     agentText?: string,
   ): Promise<AppMessage>;
   answerCard(device: Device, message: AppMessage, value: string): Promise<AppMessage>;
+  /** A tapped button on a rich card (rich.ts). */
+  cardAction(device: Device, message: AppMessage, action: RichAction): Promise<AppMessage>;
   itemAction(
     device: Device,
     message: AppMessage,
@@ -347,6 +350,16 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       if (item.state) throw new HttpError(409, 'already handled');
       const arg = typeof body.arg === 'string' ? body.arg.slice(0, 20) : null;
       return json(res, 200, { message: await deps.itemAction(device, message, item, action, arg) });
+    }
+
+    if (method === 'POST' && route[0] === 'card-actions' && route.length === 1) {
+      const body = await readJson(req);
+      const message = deps.store.getMessage(typeof body.messageId === 'string' ? body.messageId : '');
+      if (!message || !canSeeMessage(message) || !message.rich) throw new HttpError(404, 'no such card');
+      const action = richActions(message.rich).find((a) => a.id === body.actionId);
+      if (!action || action.url) throw new HttpError(400, 'no such button');
+      if (message.rich.taken?.some((t) => t.actionId === action.id)) throw new HttpError(409, 'already tapped');
+      return json(res, 200, { message: await deps.cardAction(device, message, action) });
     }
 
     if (method === 'POST' && route[0] === 'archive' && route.length === 1) {

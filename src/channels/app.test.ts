@@ -362,6 +362,33 @@ describe('app channel', () => {
     expect(((await ncl('app-watch', { user: 'bob' })) as Array<{ id: string }>).map((l) => l.id)).toEqual([line.id]);
   });
 
+  it('stores rich cards, updates one with the same id in place, and sends button taps to the agent', async () => {
+    const card = (state: string) =>
+      `Patch report.\n\`\`\`bono-card\n${JSON.stringify({
+        id: 'patch-watch',
+        title: `vps-01: ${state}`,
+        blocks: [{ type: 'metrics', items: [{ value: '25', label: 'updates' }] }],
+        actions: [{ id: 'patch', label: 'Patch vps-01', style: 'primary', message: 'Apply updates on vps-01' }],
+      })}\n\`\`\``;
+    const first = await adapter.deliver('app:alex', null, { kind: 'chat', content: { text: card('reboot needed') } });
+    expect(store.getMessage(first!)).toMatchObject({ text: 'Patch report.', rich: { title: 'vps-01: reboot needed' } });
+    const second = await adapter.deliver('app:alex', null, { kind: 'chat', content: { text: card('up to date') } });
+    expect(second).toBe(first);
+    expect(store.getMessage(first!)!.rich!.title).toBe('vps-01: up to date');
+
+    const before = inbound.length;
+    const tap = await api(alex, 'POST', '/v1/card-actions', { messageId: first, actionId: 'patch' });
+    expect(tap.status).toBe(200);
+    expect(tap.json.message.rich.taken[0]).toMatchObject({ actionId: 'patch', label: 'Patch vps-01' });
+    expect((inbound.at(-1)!.message.content as Record<string, any>).text).toBe(
+      '[card] patch on patch-watch (vps-01: up to date): Apply updates on vps-01',
+    );
+    expect(inbound.length).toBe(before + 1);
+    expect((await api(alex, 'POST', '/v1/card-actions', { messageId: first, actionId: 'patch' })).status).toBe(409);
+    expect((await api(alex, 'POST', '/v1/card-actions', { messageId: first, actionId: 'nope' })).status).toBe(400);
+    expect((await api(bob, 'POST', '/v1/card-actions', { messageId: first, actionId: 'patch' })).status).toBe(404);
+  });
+
   it('turns ask_question into a pinned card whose tap goes to onAction', async () => {
     const id = await adapter.deliver('app:alex', null, {
       kind: 'chat-sdk',

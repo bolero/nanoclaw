@@ -38,6 +38,7 @@ import { agentConversationId, FOLDER_RE, homeConversationId, parseConversationId
 import { getChannelAdapter } from '../channel-registry.js';
 import { TIMEZONE } from '../../config.js';
 import { appDeliver, getAppStore, publishAppMessage } from './instance.js';
+import { validateRichCard } from './rich.js';
 import type { WatchLine } from './store.js';
 import { formatFeedback, summarizeFeedback } from './feedback.js';
 import {
@@ -313,7 +314,7 @@ register({
 register({
   name: 'app-notify',
   description:
-    "Post a one-line notice from a host job into a person's Home chat in the app (with push), or with --agent into their existing chat with that agent. Agents never see it. Usage: ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>] [--category notice|suggestion|brief|done|failed] [--items '<json action items>']",
+    "Post a one-line notice from a host job into a person's Home chat in the app (with push), or with --agent into their existing chat with that agent. Agents never see it. Usage: ncl app notify --user <handle> --text <text> [--sender <name>] [--agent <folder>] [--category notice|suggestion|brief|done|failed] [--items '<json action items>'] [--card '<json rich card>'] (a card with an id replaces the earlier one in that chat; --text is then the fallback line)",
   access: 'open',
   hostOnly: true,
   resource: 'app',
@@ -335,7 +336,17 @@ register({
     }
     const agent = str(raw, 'agent', false) ?? null;
     if (agent !== null && !FOLDER_RE.test(agent)) throw new Error('--agent must be an agent group folder');
-    return { handle: handleArg(raw), text, sender, category, items, agent };
+    const cardRaw = str(raw, 'card', false);
+    let card: unknown = undefined;
+    if (cardRaw) {
+      try {
+        card = validateRichCard(JSON.parse(cardRaw));
+      } catch {
+        throw new Error('--card must be JSON');
+      }
+      if (!card) throw new Error('--card needs at least a title');
+    }
+    return { handle: handleArg(raw), text, sender, category, items, agent, card };
   },
   handler: async ({
     handle,
@@ -344,6 +355,7 @@ register({
     category,
     items,
     agent,
+    card,
   }: {
     handle: string;
     text: string;
@@ -351,6 +363,7 @@ register({
     category: string;
     items?: unknown;
     agent?: string | null;
+    card?: unknown;
   }) => {
     const adapter = getChannelAdapter(CHANNEL);
     if (!adapter) throw new Error('the app channel is not running');
@@ -360,7 +373,13 @@ register({
       throw new Error(`no app chat with ${agent} for ${handle}; run ncl app connect first`);
     const id = await adapter.deliver(conversation, null, {
       kind: 'chat',
-      content: { text, category, ...(sender ? { sender } : {}), ...(items ? { items } : {}) },
+      content: {
+        text,
+        category,
+        ...(sender ? { sender } : {}),
+        ...(items ? { items } : {}),
+        ...(card ? { rich: card } : {}),
+      },
     });
     if (!id) throw new Error('nothing was delivered');
     return { conversation, id };

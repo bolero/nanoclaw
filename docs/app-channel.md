@@ -192,6 +192,31 @@ person's tap decides it (the host applies it in the item handler, and only the l
 active, Not this declines it, and the same words can't be suggested again for 90 days. At most 3 suggestions wait per
 person. `ncl app watch add` (host only) writes a line directly; `ncl app watch remove --id` takes one out.
 
+## Rich cards
+
+An agent can send a structured card the app draws natively (`src/channels/app/rich.ts`), as a fenced block in its
+message: ```` ```bono-card ```` with a JSON object. Text outside the fence is the fallback (push preview when the card
+has none, older apps); the app shows the card instead of it. Host jobs pass `--card '<json>'` to `ncl app notify`.
+
+```
+{ id?, kind?, subtitle?, badge?: {text, tint?}, title, summary?, date?: {weekday, day, month}, subject?,
+  blocks: [...], actions?: [{id?, label, style?: primary|secondary, message?, url?}] }
+```
+
+Blocks (up to 16; unknown types and bad fields are dropped, never the whole card; a card without a title stays text):
+`text {text}` (Markdown) · `metrics {items: [{value, label, tint?}]}` (≤4) · `fields {columns?: 1|2, items: [{label,
+value, tint?}]}` · `list {title?, columns?, style?: check|done|plain, items: [string | {text, detail?, trailing?}]}` ·
+`chips {title?, items: [string | {text, tint?}]}` · `note {text, tint?}` · `row {text, detail?, tint?, action?}` ·
+`timeline {title?, items: [{when, what}]}` · `table {columns, rows: [[string | {text, tint?}]]}`. Tints: green, red,
+amber, blue, gray. Up to 4 actions; an action id defaults to its label as a slug; `url` (https) opens on the device.
+
+- **Update in place:** a card with an `id` replaces the newest card with that id in the same conversation from the
+  last 7 days (same message id, new rev). It pushes again only when the title changed.
+- **Buttons:** `POST /card-actions {messageId, actionId}` records the tap on `rich.taken` (each button once; 409
+  after) and sends the agent `[card] <action id> on <card id or message id> (<title>): <message or label>`. A tap is
+  a hit for the message's stream.
+- Messages carry `rich` (the card, or null). Item buttons (`bono-actions`) and Useful / Not useful work alongside.
+
 ## Dashboard boards
 
 `GET /v1/dashboard` returns the boards from the collector file (`scripts/dashboard-feed.ts`, configured by home.yaml

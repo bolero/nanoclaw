@@ -9,6 +9,7 @@
  * counter: every insert or update stamps a new rev, clients sync with
  * `after=<last rev seen>`).
  */
+import type { RichCard } from './rich.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -96,6 +97,8 @@ export interface AppMessage {
   archivedAt: string | null;
   /** What it is about, from the hidden kind line (`subject: japan-trip`); see subjects in streams.ts. */
   subject: string | null;
+  /** A structured card the app draws natively (rich.ts), or null. */
+  rich: RichCard | null;
   createdAt: string;
   updatedAt: string;
   /** Set only while a private text is held in memory: clients must drop the text then and never save it. */
@@ -222,6 +225,7 @@ interface MessageRow {
   feedback_at: string | null;
   archived_at: string | null;
   subject?: string | null;
+  rich_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -387,6 +391,7 @@ export class AppStore {
       this.db.exec('CREATE INDEX IF NOT EXISTS messages_stream ON messages (stream, created_at)');
     }
     if (!mcols.some((c) => c.name === 'subject')) this.db.exec('ALTER TABLE messages ADD COLUMN subject TEXT');
+    if (!mcols.some((c) => c.name === 'rich_json')) this.db.exec('ALTER TABLE messages ADD COLUMN rich_json TEXT');
     const hcols = this.db.prepare('PRAGMA table_info(held_messages)').all() as Array<{ name: string }>;
     if (!hcols.some((c) => c.name === 'subject')) this.db.exec('ALTER TABLE held_messages ADD COLUMN subject TEXT');
   }
@@ -577,7 +582,7 @@ export class AppStore {
   insertMessage(
     msg: Omit<
       AppMessage,
-      'rev' | 'updatedAt' | 'createdAt' | 'category' | 'items' | 'feedback' | 'archivedAt' | 'subject'
+      'rev' | 'updatedAt' | 'createdAt' | 'category' | 'items' | 'feedback' | 'archivedAt' | 'subject' | 'rich'
     > & {
       createdAt?: string;
       category?: MessageCategory | null;
@@ -585,6 +590,7 @@ export class AppStore {
       /** Proactive stream the message belongs to (see streams.ts). */
       stream?: string | null;
       subject?: string | null;
+      rich?: RichCard | null;
     },
   ): AppMessage {
     const createdAt = msg.createdAt ?? new Date().toISOString();
@@ -592,9 +598,9 @@ export class AppStore {
     this.db
       .prepare(
         `INSERT INTO messages (id, rev, conversation_id, user_handle, direction, kind, text, card_json,
-                               files_json, sender_name, failure, category, items_json, stream, subject, created_at,
-                               updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               files_json, sender_name, failure, category, items_json, stream, subject, rich_json,
+                               created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         msg.id,
@@ -612,6 +618,7 @@ export class AppStore {
         msg.items?.length ? JSON.stringify(msg.items) : null,
         msg.stream ?? null,
         msg.subject ?? null,
+        msg.rich ? JSON.stringify(msg.rich) : null,
         createdAt,
         createdAt,
       );
@@ -687,6 +694,8 @@ export class AppStore {
         if (STREAM_HIT_STATES.has(it.state)) hits++;
         else if (STREAM_MISS_STATES.has(it.state)) misses++;
       }
+      // A tapped card button is a hit, like an item sent.
+      hits += m.rich?.taken?.length ?? 0;
     }
     return { hits, misses, lastNotUsefulAt };
   }
@@ -900,6 +909,46 @@ export class AppStore {
   getMessage(id: string): AppMessage | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
     return row ? toMessage(row) : null;
+  }
+
+  /** The newest message in a conversation carrying the rich card `cardId`, created after `since`. */
+  findRichCard(conversationId: string, cardId: string, since: string): AppMessage | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM messages WHERE conversation_id = ? AND rich_json IS NOT NULL
+           AND json_extract(rich_json, '$.id') = ? AND created_at >= ?
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(conversationId, cardId, since) as MessageRow | undefined;
+    return row ? toMessage(row) : null;
+  }
+
+  /** Replace a message's rich card (and optionally text/items); bumps rev. Feedback and archive state stay. */
+  replaceRich(
+    id: string,
+    rich: RichCard,
+    patch: { text?: string; items?: ActionItem[] | null } = {},
+  ): AppMessage | null {
+    const existing = this.getMessage(id);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE messages SET rev = ?, rich_json = ?, text = ?, items_json = ?, updated_at = ? WHERE id = ?')
+      .run(
+        this.nextRev(),
+        JSON.stringify(rich),
+        patch.text ?? existing.text,
+        patch.items === undefined
+          ? existing.items?.length
+            ? JSON.stringify(existing.items)
+            : null
+          : patch.items?.length
+            ? JSON.stringify(patch.items)
+            : null,
+        now,
+        id,
+      );
+    return this.getMessage(id);
   }
 
   /** Apply a change and bump rev so syncing clients pick it up. */
@@ -1196,6 +1245,7 @@ function toMessage(row: MessageRow): AppMessage {
     items: row.items_json ? (JSON.parse(row.items_json) as ActionItem[]) : null,
     archivedAt: row.archived_at,
     subject: row.subject ?? null,
+    rich: row.rich_json ? (JSON.parse(row.rich_json) as RichCard) : null,
     feedback: FEEDBACK_VALUES.includes(row.feedback as Feedback) ? (row.feedback as Feedback) : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

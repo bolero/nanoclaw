@@ -67,6 +67,7 @@ import {
   writeStreamMode,
 } from './app/streams.js';
 import { getAppStore, setAppDeliver, setAppPublisher } from './app/instance.js';
+import { extractRichCard, richActions, validateRichCard, type RichAction, type RichCard } from './app/rich.js';
 import {
   ApnsClient,
   decidePush,
@@ -284,7 +285,9 @@ export function createAppAdapter(
         ? 'New message' // never preview a private answer on the lock screen or through Apple
         : message.kind === 'card' && message.card
           ? previewLine(`${message.card.title}: ${message.card.question}`)
-          : previewLine(message.text) || (message.files.length ? 'Sent an attachment' : 'New message');
+          : message.rich
+            ? previewLine(message.rich.title)
+            : previewLine(message.text) || (message.files.length ? 'Sent an attachment' : 'New message');
     const sharedIds = shared.idsFor(recipient);
     for (const device of targets) {
       const badge = store.countOpenCards(recipient, sharedIds, (convId) =>
@@ -594,6 +597,22 @@ export function createAppAdapter(
       hub.publishMessage(updated);
       return updated;
     },
+
+    async cardAction(device, message, action: RichAction) {
+      if (!setupConfig) throw new Error('app channel not set up');
+      const rich = message.rich!;
+      const taken = [
+        ...(rich.taken ?? []),
+        { actionId: action.id, label: action.label, at: new Date().toISOString(), by: `app:${device.userHandle}` },
+      ];
+      const updated = store.replaceRich(message.id, { ...rich, taken })!;
+      hub.publishMessage(updated);
+      // The person sees the button's label; the agent gets the card, the button id and what the button asks for.
+      const shown = `${action.label} · ${rich.title}`.slice(0, 200);
+      const agentText = `[card] ${action.id} on ${rich.id ?? message.id} (${rich.title}): ${action.message ?? action.label}`;
+      await this.sendInbound(device, message.conversationId, shown, [], null, agentText);
+      return updated;
+    },
   };
 
   const adapter: ChannelAdapter = {
@@ -680,7 +699,9 @@ export function createAppAdapter(
       const id = newId('out');
       let card: CardData | null = null;
       const tagged = extractCategory(outboundText(content));
-      const listed = extractItems(tagged.text);
+      const carded = extractRichCard(tagged.text);
+      const rich: RichCard | null = carded.rich ?? (content.rich ? validateRichCard(content.rich) : null);
+      const listed = extractItems(carded.text);
       let text = listed.text;
       const items = listed.items ?? (Array.isArray(content.items) ? validateItems(content.items) : null);
       if (content.type === 'ask_question') {
@@ -703,7 +724,7 @@ export function createAppAdapter(
       const files: FileRef[] = (message.files ?? []).map((f) =>
         store.saveFile(id, parsed.handle, f.filename, guessMime(f.filename), f.data),
       );
-      if (!text && !card && files.length === 0) return undefined;
+      if (!text && !card && !rich && files.length === 0) return undefined;
 
       const category =
         tagged.category ??
@@ -724,7 +745,7 @@ export function createAppAdapter(
           reason: 'muted',
           category,
           senderName,
-          text,
+          text: text || rich?.title || '',
           items,
           subject: tagged.subject,
         });
@@ -748,7 +769,7 @@ export function createAppAdapter(
             reason: decision.reason,
             category,
             senderName,
-            text,
+            text: text || rich?.title || '',
             items,
             subject: tagged.subject ?? null,
           });
@@ -776,8 +797,21 @@ export function createAppAdapter(
         }
       }
 
+      // A card with an id replaces the earlier one in this conversation (7 days) where it sits. It pushes again only
+      // when its title changed (a new state, not a refresh).
+      if (rich?.id && !card) {
+        const prior = store.findRichCard(platformId, rich.id, new Date(Date.now() - 7 * 86_400_000).toISOString());
+        if (prior) {
+          const updated = store.replaceRich(prior.id, rich, { text, items })!;
+          hub.publishMessage(updated);
+          if (prior.rich?.title !== rich.title) notify(updated).catch((err) => log.warn('App push threw', { err }));
+          return prior.id;
+        }
+      }
+
       const stored = store.insertMessage({
         id,
+        rich,
         stream: tagged.stream ?? null,
         subject: tagged.subject ?? null,
         conversationId: platformId,

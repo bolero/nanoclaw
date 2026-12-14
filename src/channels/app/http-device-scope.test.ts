@@ -70,6 +70,7 @@ beforeAll(async () => {
     sendInbound: async () => {
       throw new Error('unused');
     },
+    cardAction: async (_device, message) => message,
     answerCard: async (_device, message) => {
       answered.push(message.card!.questionId);
       return message;
