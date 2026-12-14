@@ -23,6 +23,9 @@
  *                                                the file in the person's Library Dock
  *   bun bookorbit.ts check <requestId>           one line {"state": "done"|"failed"|"pending", "detail"} (for
  *       followups.ts --check). An approved request whose Shelfmark file is in the Library Dock is linked first.
+ *       A failed download is retried with the next good release (see retryFailed): then the state stays
+ *       "pending" with `retried`. When nothing is left to try it is "failed" with `tryShelfmark`
+ *       (plus `readOnly` when this key cannot start BookOrbit downloads, so no retry was possible).
  *   bun bookorbit.ts watch [--state <file>]      pre-task gate: wakes the agent only when a request reached
  *       the library, needs a check or failed since the last check. Prints one line {"wakeAgent": bool,
  *       "data": {...}}. State: --state, $BOOKORBIT_WATCH_STATE or /workspace/agent/state/bookorbit-watch.json.
@@ -331,6 +334,32 @@ export async function fetchFor(c: Client, req: any): Promise<Record<string, unkn
   }
 }
 
+/** A failed download is retried with another release scoring at least this, whose title names the book. */
+export const RETRY_MIN_SCORE = 50;
+/** Releases tried per request (the first download included) before giving up on BookOrbit. */
+export const RETRY_MAX_GRABS = 3;
+
+/**
+ * After a failed download (a bad or incomplete file): grab the best release not tried yet, if its
+ * title names the book and it scores at least RETRY_MIN_SCORE, up to RETRY_MAX_GRABS in all.
+ * Returns what was grabbed, or why nothing was (then Shelfmark is next).
+ */
+export async function retryFailed(c: Client, req: any): Promise<{ grabbed?: any; why?: string; readOnly?: boolean }> {
+  try {
+    const res = await c.get(`/admin/book-requests/${req.id}/releases?refresh=true`);
+    const all = res.releases ?? [];
+    if (all.filter((r: any) => r.alreadyGrabbed).length >= RETRY_MAX_GRABS) return { why: `${RETRY_MAX_GRABS} downloads already tried` };
+    const want = norm(baseTitle(req.title));
+    const best = rankReleases(all).find((r) => (r.score ?? 0) >= RETRY_MIN_SCORE && norm(r.title).includes(want));
+    if (!best) return { why: 'no other good release' };
+    await c.post(`/admin/book-requests/${req.id}/grab`, { indexerId: best.indexerId, releaseGuid: best.guid });
+    return { grabbed: describeRelease(best) };
+  } catch (e: any) {
+    const readOnly = /read-only|-> 403/.test(e.message);
+    return { why: readOnly ? 'this BookOrbit key cannot start downloads (read-only)' : `retry failed: ${e.message}`, readOnly: readOnly || undefined };
+  }
+}
+
 /**
  * The ISBN in a query, if the query is only an ISBN: a barcode read off a book ("978-0-316-...",
  * "ISBN 0316381993"). Checks the check digit so a phone number or a year is not taken for one.
@@ -622,7 +651,13 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
       const d = describe(req);
       const name = `${d.title} (${d.kind}, for ${d.for})`;
       if (req.status === 'available' || req.status === 'needs_review') return { state: 'done', detail: `${name}: ${d.status}` };
-      if (['failed', 'rejected', 'cancelled'].includes(req.status)) return { state: 'failed', detail: `${name}: ${d.status}${d.reason ? ` (${d.reason})` : ''}` };
+      if (req.status === 'failed') {
+        const why = d.reason ? ` (${d.reason})` : '';
+        const r = await retryFailed(c, req);
+        if (r.grabbed) return { state: 'pending', detail: `${name}: download failed${why}, retrying with ${r.grabbed.title}`, retried: r.grabbed };
+        return { state: 'failed', detail: `${name}: failed${why}; ${r.why}`, tryShelfmark: true, readOnly: r.readOnly };
+      }
+      if (['rejected', 'cancelled'].includes(req.status)) return { state: 'failed', detail: `${name}: ${d.status}${d.reason ? ` (${d.reason})` : ''}` };
       return { state: 'pending', detail: `${name}: ${d.status}` };
     }
     case 'watch': {

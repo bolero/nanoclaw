@@ -310,14 +310,44 @@ group('bookorbit tool', () => {
   it('check reports a request, linking a finished Shelfmark file first', async () => {
     const one = (r: any, extra: any = {}) => fake({ 'GET /book-requests/7': r, ...extra }).f;
     expect(await main(['check', '7'], one(REQ({ status: 'available' })), CFG)).toEqual({ state: 'done', detail: 'The Wild Robot (audiobook, for Maya): in the library' });
-    expect(await main(['check', '7'], one(REQ({ status: 'failed', statusReason: 'no releases' })), CFG)).toEqual({
+    expect(await main(['check', '7'], one(REQ({ status: 'failed', statusReason: 'no releases' }), { 'GET /admin/book-requests/7/releases': { releases: [] } }), CFG)).toEqual({
       state: 'failed',
-      detail: 'The Wild Robot (audiobook, for Maya): failed (no releases)',
+      detail: 'The Wild Robot (audiobook, for Maya): failed (no releases); no other good release',
+      tryShelfmark: true,
     });
     const approved = REQ({ status: 'approved', targetLibraryId: 10 });
     expect(await main(['check', '7'], one(approved, { 'GET /book-dock/files': { items: [] } }), CFG)).toMatchObject({ state: 'pending' });
     const dock = { items: [{ id: 42, fileName: 'x.m4b', status: 'filed', targetLibraryId: 10, createdAt: '2026-11-27T10:06:00Z', selectedMetadata: { title: 'The Wild Robot' } }] };
     expect(await main(['check', '7'], one(approved, { 'GET /book-dock/files': dock, 'POST /admin/book-requests/7/fulfill': REQ({ status: 'available' }) }), CFG)).toMatchObject({ state: 'done' });
+  });
+
+  it('check retries a failed download with the next good release', async () => {
+    const failed = REQ({ status: 'failed', statusReason: 'NZBGet finished with status FAILURE/HEALTH' });
+    const rel = (o: any) => ({ indexerId: 3, guid: 'g', title: 'Peter Brown - The Wild Robot (m4b)', score: 59, ...o });
+    const ok = fake({
+      'GET /book-requests/7': failed,
+      'GET /admin/book-requests/7/releases': {
+        releases: [rel({ guid: 'old', score: 90, alreadyGrabbed: true }), rel({ guid: 'wrong', title: 'Some Other Book', score: 95 }), rel({ guid: 'low', score: 30 }), rel({ guid: 'next' })],
+      },
+      'POST /admin/book-requests/7/grab': REQ({ status: 'grabbed' }),
+    });
+    expect(await main(['check', '7'], ok.f, CFG)).toMatchObject({ state: 'pending', retried: { guid: 'next', score: 59 } });
+    expect(ok.calls.find((c) => c.method === 'POST')?.body).toEqual({ indexerId: 3, releaseGuid: 'next' });
+    expect(ok.calls.some((c) => c.url.includes('releases?refresh=true'))).toBe(true);
+
+    const spent = fake({
+      'GET /book-requests/7': failed,
+      'GET /admin/book-requests/7/releases': { releases: [rel({ guid: 'a', alreadyGrabbed: true }), rel({ guid: 'b', alreadyGrabbed: true }), rel({ guid: 'c', alreadyGrabbed: true }), rel({ guid: 'd' })] },
+    });
+    expect(await main(['check', '7'], spent.f, CFG)).toMatchObject({ state: 'failed', tryShelfmark: true, detail: expect.stringContaining('3 downloads already tried') });
+
+    const ro = fake({
+      'GET /book-requests/7': failed,
+      'GET /admin/book-requests/7/releases': { releases: [rel({})] },
+      'POST /admin/book-requests/7/grab': { status: 403, body: { message: 'This API key is read-only' } },
+    });
+    const r: any = await main(['check', '7'], ro.f, CFG);
+    expect(r).toMatchObject({ state: 'failed', readOnly: true, tryShelfmark: true });
   });
 
   it('requires --kind and --for', async () => {
