@@ -265,6 +265,25 @@ group('bookorbit tool', () => {
     expect(await main(['link', '7'], none.f, CFG)).toMatchObject({ done: false, reason: 'not in the Library Dock or the library yet' });
   });
 
+  it('points a Shelfmark file in another dock at the request library (Family) before filing', async () => {
+    const req = REQ({ id: 9, status: 'approved', targetLibraryId: 12, createdAt: '2026-12-14T10:00:00Z' });
+    const { f, calls } = fake({
+      'GET /book-requests/9': req,
+      'GET /book-dock/files': {
+        items: [
+          { id: 60, fileName: 'Wild Robot - 1.mp3', status: 'filed', targetLibraryId: 10, createdAt: '2026-12-14T10:04:00Z', selectedMetadata: { title: 'The Wild Robot' } },
+          { id: 61, fileName: 'Wild Robot - 1.mp3', status: 'ready', targetLibraryId: 1, createdAt: '2026-12-14T10:05:00Z', fetchedMetadata: { title: 'The Wild Robot' } },
+        ],
+      },
+      'POST /book-dock/files/set-target': { updated: 1 },
+      'POST /admin/book-requests/9/fulfill': REQ({ id: 9, status: 'available' }),
+    });
+    const out: any = await main(['link', '9'], f, CFG);
+    expect(calls.find((c) => c.url === '/book-dock/files/set-target')).toMatchObject({ body: { fileIds: [61], targetLibraryId: 12 } });
+    expect(calls.at(-1)).toMatchObject({ url: '/admin/book-requests/9/fulfill', body: { bookDockFileId: 61 } });
+    expect(out).toMatchObject({ done: true });
+  });
+
   it('links a download that auto-file already moved into the library, ignoring the series tag', async () => {
     const req = REQ({ id: 7, title: 'Walk the Wire (Amos Decker Book 6)', mediaKind: 'ebook', status: 'approved', targetLibraryId: 1 });
     const { f, calls } = fake({

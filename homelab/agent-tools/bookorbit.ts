@@ -612,12 +612,17 @@ export async function main(argv: string[], fetchImpl: Fetch = fetch, cfg: Config
       const qs = new URLSearchParams({ search: short, limit: '20', sort: 'createdAt', order: 'desc' });
       const files = (await c.get(`/book-dock/files?${qs}`)).items ?? [];
       const since = Date.parse(req.createdAt);
-      const hit = files.find(
-        (f: any) =>
-          (req.targetLibraryId == null || f.targetLibraryId === req.targetLibraryId) &&
-          Date.parse(f.createdAt) >= since - 60_000 &&
-          [f.selectedMetadata?.title, f.fetchedMetadata?.title, f.embeddedMetadata?.title, f.fileName].some(same),
-      );
+      const fresh = (f: any) =>
+        Date.parse(f.createdAt) >= since - 60_000 &&
+        [f.selectedMetadata?.title, f.fetchedMetadata?.title, f.embeddedMetadata?.title, f.fileName].some(same);
+      let hit = files.find((f: any) => (req.targetLibraryId == null || f.targetLibraryId === req.targetLibraryId) && fresh(f));
+      if (!hit && req.targetLibraryId != null) {
+        // Shelfmark saves into a person's dock (e.g. a Family request downloaded as the owner), so the
+        // file targets that person's library: point it at the request's library before filing.
+        // Only a file still waiting in the Dock: one already filed belongs to someone else's library.
+        hit = files.find((f: any) => f.status !== 'filed' && fresh(f));
+        if (hit) await c.post('/book-dock/files/set-target', { fileIds: [hit.id], targetLibraryId: req.targetLibraryId });
+      }
       const note = opts.note ?? 'Downloaded with Shelfmark';
       let r: any;
       let found: Record<string, unknown>;
