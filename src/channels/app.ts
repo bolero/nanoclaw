@@ -67,7 +67,7 @@ import {
   writeStreamMode,
 } from './app/streams.js';
 import { getAppStore, setAppDeliver, setAppPublisher } from './app/instance.js';
-import { extractRichCard, richActions, validateRichCard, type RichAction, type RichCard } from './app/rich.js';
+import { extractRichCard, validateRichCard, type RichAction, type RichCard } from './app/rich.js';
 import {
   ApnsClient,
   decidePush,
