@@ -18,6 +18,7 @@
  *   GET  /v1/files/:id                    raw bytes
  *   GET  /v1/agents/:folder/avatar        image bytes (404 when none set)
  *   GET  /v1/dashboard                    → { generatedAt, timezone, boards } (only boards whose audience includes you)
+ *   POST /v1/speech                     { text, voice? } → audio/mpeg (503 when no TTS server is set up)
  *   PUT  /v1/devices/me/push              { apnsToken | null, environment: development|production }
  *
  * Conversation ids are the channel's platform ids (see ./ids.ts) and are
@@ -31,6 +32,7 @@ import { log } from '../../log.js';
 import { HestiaUnavailable } from './hestia.js';
 import { SharedConversations } from './shared.js';
 import { richActions, type RichAction } from './rich.js';
+import { synthesize, SpeechError, type SpeechConfig } from './speech.js';
 import { closeSubjectIfRejected, reopenSubjectIfTapCleared } from './streams.js';
 import { TopicScopeRegistry } from './topics.js';
 import {
@@ -95,6 +97,8 @@ export interface AppApiDeps {
    * device registered on one of our apps (APNs topic set), never from a bare test or old token.
    */
   ownerOnlyCard?(message: AppMessage): Promise<boolean>;
+  /** Natural voices for voice mode; off when null or omitted. */
+  speech?: SpeechConfig | null;
   /** Hestia's Private tab (household records); off when null or omitted. */
   hestia?: {
     records(userHandle: string): Promise<unknown[]>;
@@ -350,6 +354,24 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       if (item.state) throw new HttpError(409, 'already handled');
       const arg = typeof body.arg === 'string' ? body.arg.slice(0, 20) : null;
       return json(res, 200, { message: await deps.itemAction(device, message, item, action, arg) });
+    }
+
+    if (method === 'POST' && route[0] === 'speech' && route.length === 1) {
+      if (!deps.speech) throw new HttpError(503, 'no voice server');
+      const body = await readJson(req);
+      const text = typeof body.text === 'string' ? body.text : '';
+      const voice = typeof body.voice === 'string' ? body.voice : null;
+      let audio: Buffer;
+      try {
+        audio = await synthesize(deps.speech, text, voice);
+      } catch (err) {
+        if (err instanceof SpeechError) throw new HttpError(400, err.message);
+        log.warn('App speech failed', { err: String(err) });
+        throw new HttpError(503, 'voice server unavailable');
+      }
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': audio.length, 'Cache-Control': 'no-store' });
+      res.end(audio);
+      return;
     }
 
     if (method === 'POST' && route[0] === 'card-actions' && route.length === 1) {

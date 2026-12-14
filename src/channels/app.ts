@@ -35,6 +35,7 @@ import {
   getMessagingGroupsByChannel,
 } from '../db/messaging-groups.js';
 import { readEnvFile } from '../env.js';
+import { readSpeechConfig, SPEECH_ENV_KEYS, type SpeechConfig } from './app/speech.js';
 import { log } from '../log.js';
 import { getUser } from '../modules/permissions/db/users.js';
 import type { ChannelAdapter, ChannelDefaults, ChannelSetup, OutboundMessage } from './adapter.js';
@@ -118,6 +119,7 @@ const ENV_KEYS = [
   'APP_DASHBOARD_FILE',
   'APP_SHARED_CONVERSATIONS',
   ...HESTIA_ENV_KEYS,
+  ...SPEECH_ENV_KEYS,
 ];
 
 export interface AppChannelConfig {
@@ -134,6 +136,8 @@ export interface AppChannelConfig {
   shared?: SharedConversations;
   /** Server-derived per-app topic scoping (APP_APNS_TOPICS). */
   topics?: TopicScopeRegistry;
+  /** Natural voices for voice mode (APP_TTS_URL); off when null. */
+  speech?: SpeechConfig | null;
 }
 
 /** What delivery needs from APNs; ApnsClient in production, a stub in tests. */
@@ -185,6 +189,7 @@ export function readAppChannelConfig(): AppChannelConfig | null {
     hestia: readHestiaConfig(get),
     shared: SharedConversations.parse(get('APP_SHARED_CONVERSATIONS')),
     topics: TopicScopeRegistry.parse(get('APP_APNS_TOPICS'), topic ?? null),
+    speech: readSpeechConfig(get),
   };
 }
 
@@ -447,6 +452,7 @@ export function createAppAdapter(
     store,
     shared,
     topics,
+    speech: config.speech ?? null,
     dashboard: dashboardFor,
     listConversations,
     conversationExists,

@@ -86,6 +86,7 @@ All routes are under `/v1`; everything except `health` and `pair` needs `Authori
 | `GET /agents/:folder/avatar` | avatar image |
 | `GET /dashboard` | `{generatedAt, timezone, boards}`: boards from the collector file (`APP_DASHBOARD_FILE`, default `data/app-channel/dashboard.json`) whose `audience` lists the caller's handle; 404 when there is none |
 | `PUT /devices/me/push` `{apnsToken, environment, topic?}` | register for push; `environment` is `development` (direct installs) or `production` (TestFlight) |
+| `POST /speech` `{text, voice?}` | MP3 of `text` (≤1200 chars) from the host's text-to-speech server (`APP_TTS_URL`, OpenAI-compatible, e.g. Kokoro-FastAPI; `APP_TTS_MODEL`, `APP_TTS_VOICE`). 503 when none is set up or it fails: the app falls back to the phone's own voice |
 | `GET /hestia/records` | Private tab: every household record's `{id, title, fields, expires?}` (labels only, no values); Hestia users on the main app only, `no-store` |
 | `GET /hestia/expiring?days=60` | records expiring within `days` (1–366), soonest first: `{id, title, expires}` |
 | `POST /hestia/reveal` `{record, field}` | one value, audited (who, record, field; never the value); `no-store`. Errors: 403 not a Hestia user, 404 no such field, 409 records not connected, 503 records unreachable |
