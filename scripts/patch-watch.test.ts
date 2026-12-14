@@ -128,5 +128,6 @@ describe('card', () => {
     expect(blocks[2].text).toBe('ubuntu-01 gave no report (SSH failed).');
     expect((c.actions as any[]).map((a) => a.id)).toEqual(['plan-updates', 'check-ubuntu-01']);
     expect(card(results, [], false)).toBeNull();
+    expect(card(results, [], true)!.title).toBe('3 security updates, 1 reboot needed, 1 host not reporting');
   });
 });

@@ -176,12 +176,17 @@ export function card(results: Result[], alerts: string[], summary: boolean): Rec
   const updates = ok.reduce((n, r) => n + r.pending, 0);
   const security = ok.reduce((n, r) => n + r.security, 0);
   const reboots = ok.filter((r) => r.reboot).length;
+  const silent = results.filter((r) => 'error' in r).length;
+  const parts = [
+    security ? `${security} security update${security === 1 ? '' : 's'}` : '',
+    reboots ? `${reboots} reboot${reboots === 1 ? '' : 's'} needed` : '',
+    silent ? `${silent} host${silent === 1 ? '' : 's'} not reporting` : '',
+  ].filter(Boolean);
+  const overview = parts.length ? parts.join(', ') : updates ? `${updates} updates waiting` : 'All hosts up to date';
   const title =
     alerts.length === 1
       ? alerts[0].replace(/^([^:]+):.*? — (.*)$/, '$1: $2')
-      : alerts.length > 1
-        ? `${alerts.length} hosts need attention`
-        : 'Weekly summary';
+      : overview.charAt(0).toUpperCase() + overview.slice(1);
   const notes: string[] = [];
   for (const r of results) {
     if ('error' in r)
