@@ -10,6 +10,8 @@ import {
   preprocess,
   runOnce,
   actionSuggestion,
+  currentBatch,
+  isUrgent,
   type State,
   suggestionText,
   updatePackages,
@@ -285,9 +287,57 @@ describe('mail-review-local run', () => {
     const state: State = { since: 0, done: {} };
     await runOnce(d, state, [], { maxPerRun: 10, digestHour: 10 });
     await runOnce(d, state, [], { maxPerRun: 10, digestHour: 10 });
-    expect(notes).toHaveLength(2);
+    // 11:30: the undated to-do waits for the 9:00 batch (not yet sent today), and the summary rides along.
+    expect(notes).toHaveLength(1);
     expect(notes[0]).toMatch(/^\*\*To do from email: Sign the field-trip form by Fri\*\*/);
-    expect(notes[1]).toMatch(/Needs action\*\*\n- Sign the field-trip form/);
+    expect(notes[0]).toMatch(/Needs action\*\*\n- Sign the field-trip form/);
+  });
+
+  it('sends due today/tomorrow at once and holds the rest for the next batch time', async () => {
+    const { d, notes } = deps({
+      m1: '{"category":"action","summary":"Form","action":"Sign form","due_date":"2026-11-17"}',
+      m2: '{"category":"action","summary":"Camp","action":"Book camp","due_date":"2026-12-20"}',
+      m3: '{"category":"bill","summary":"PG&E","payee":"PG&E","amount":"$120"}',
+    });
+    const items: object[][] = [];
+    d.notify = async (t, it) => {
+      notes.push(t);
+      items.push(it ?? []);
+    };
+    // 11:30 PST; the 9:00 batch already went out, next is 14:00.
+    const state: State = { since: 0, done: {}, batchSentFor: '2026-11-16@9' };
+    await runOnce(d, state, [], { maxPerRun: 10, digestHour: 23 });
+    expect(notes).toEqual([expect.stringMatching(/^\*\*To do from email: Sign form/)]);
+    expect(state.held).toHaveLength(2);
+    expect(state.done.m2.suggested).toBe('yes (batched)');
+
+    let clock = new Date('2026-11-16T22:05:00Z'); // 14:05 PST
+    d.now = () => clock;
+    await runOnce(d, state, [], { maxPerRun: 10, digestHour: 23 });
+    expect(notes).toHaveLength(2);
+    expect(notes[1]).toMatch(
+      /^\*\*From email: 2 to look at\*\*\n- To do: Book camp \(due 2026-12-20\)\n- Bill: PG&E \$120/,
+    );
+    expect(items[1].map((i) => (i as { id: string }).id)).toEqual(['mailaction:m2', 'bill:m3']);
+    expect(state.held).toEqual([]);
+
+    clock = new Date('2026-11-16T22:20:00Z'); // same batch time: nothing more
+    await runOnce(d, state, [], { maxPerRun: 10, digestHour: 23 });
+    expect(notes).toHaveLength(2);
+  });
+
+  it('decides urgency and batch times', () => {
+    expect(isUrgent('2026-12-15', '2026-12-15')).toBe(true);
+    expect(isUrgent('2026-12-16', '2026-12-15')).toBe(true);
+    expect(isUrgent('2026-12-31', '2026-12-31') && isUrgent('2027-01-01', '2026-12-31')).toBe(true);
+    expect(isUrgent('2026-12-10', '2026-12-15')).toBe(true);
+    expect(isUrgent('2026-12-17', '2026-12-15')).toBe(false);
+    expect(isUrgent(undefined, '2026-12-15')).toBe(false);
+    expect(isUrgent('soon', '2026-12-15')).toBe(false);
+    expect(currentBatch(6)).toBeNull();
+    expect(currentBatch(7)).toBe(7);
+    expect(currentBatch(13)).toBe(9);
+    expect(currentBatch(23)).toBe(21);
   });
 
   it('suggests action emails right away with Add task / Dismiss, except starred ones', async () => {

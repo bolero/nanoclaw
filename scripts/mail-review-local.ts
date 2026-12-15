@@ -11,7 +11,11 @@
  *              "school" call) is handed to the family agent as one task per run, so it can highlight
  *              it in both Family chats and file dates and deadlines. The same mail in both parents'
  *              inboxes is handed over once.
- *   other    → anything needing action goes into a once-a-day trial digest, to judge quality.
+ *   other    → anything needing action becomes a suggestion with Add / Dismiss.
+ *
+ * Bill and to-do suggestions due today, tomorrow or overdue are sent right away; the rest are held
+ * and sent as one card at BATCH_HOURS (7, 9, 14, 17, 21 local). The daily summary rides along with
+ * the 21:00 batch.
  *
  *   pnpm exec tsx scripts/mail-review-local.ts            # one run (timer: every 15 min)
  *   pnpm exec tsx scripts/mail-review-local.ts --dry-run  # classify, post nothing, keep no state
@@ -31,7 +35,7 @@
  * Env (all optional): MAIL_REVIEW_ACCOUNT (personal), MAIL_REVIEW_QUERY, MAIL_REVIEW_OLLAMA
  * (http://localhost:11434), MAIL_REVIEW_MODEL (gemma4:26b-a4b), MAIL_REVIEW_NOTIFY (handle),
  * MAIL_REVIEW_BILLS_PROJECT ([Bills]), MAIL_REVIEW_OMNIFOCUS_URL, MAIL_REVIEW_REMINDERS_URL,
- * MAIL_REVIEW_DIGEST_HOUR (18), MAIL_REVIEW_MAX_PER_RUN (25, per mailbox).
+ * MAIL_REVIEW_DIGEST_HOUR (21), MAIL_REVIEW_MAX_PER_RUN (25, per mailbox).
  * State per person: data/mail-review/<handle>/{state.json,packages.json,health.json}.
  */
 import { execFile } from 'child_process';
@@ -495,6 +499,46 @@ export interface State {
     }
   >;
   digestSentFor?: string; // YYYY-MM-DD
+  /** Suggestions waiting for the next batch time (nothing due today or tomorrow). */
+  held?: Held[];
+  /** Last batch time handled, "YYYY-MM-DD@H", so each batch time sends at most once. */
+  batchSentFor?: string;
+}
+
+export interface Held {
+  text: string;
+  items?: object[];
+  /** One-line summary for the combined card. */
+  line: string;
+  at: string;
+}
+
+/** Local hours when held suggestions go out together (owner choice 2026-12-15). */
+export const BATCH_HOURS = [7, 9, 14, 17, 21];
+
+/** Send now when due today, tomorrow or already past; everything else (or no date) waits for a batch. */
+export function isUrgent(due: string | undefined, today: string): boolean {
+  if (!due || !ISO.test(due)) return false;
+  const t = new Date(`${today}T12:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + 1);
+  return due <= t.toISOString().slice(0, 10);
+}
+
+/** The latest batch hour at or before `hour`, or null before the first one. */
+export function currentBatch(hour: number, hours = BATCH_HOURS): number | null {
+  const past = hours.filter((h) => h <= hour);
+  return past.length ? Math.max(...past) : null;
+}
+
+/** One card for everything held: each item keeps its own Add / Dismiss. */
+export function batchCard(held: Held[]): { text: string; items: object[] } {
+  if (held.length === 1) return { text: held[0].text, items: held[0].items ?? [] };
+  const lines = held.slice(0, 20).map((h) => `- ${h.line}`);
+  if (held.length > 20) lines.push(`- …and ${held.length - 20} more`);
+  return {
+    text: [`**From email: ${held.length} to look at**`, ...lines].join('\n'),
+    items: held.flatMap((h) => h.items ?? []),
+  };
 }
 
 export interface SchoolItem {
@@ -567,7 +611,14 @@ export async function runOnce(
   deps: Deps,
   state: State,
   packages: PackageEntry[],
-  opts: { maxPerRun: number; digestHour: number; dryRun?: boolean; schoolSenders?: string[] },
+  opts: {
+    maxPerRun: number;
+    digestHour: number;
+    dryRun?: boolean;
+    schoolSenders?: string[];
+    /** Batch hours; [] sends everything right away. */
+    batchHours?: number[];
+  },
 ): Promise<{ packages: PackageEntry[]; reviewed: number; seconds: number[]; errors: string[] }> {
   const now = deps.now();
   const today = localDate(now, deps.timezone);
@@ -575,6 +626,17 @@ export async function runOnce(
   const seconds: number[] = [];
   let reviewed = 0;
   let tasks: TaskRef[] | null = null;
+  const batchHours = opts.batchHours ?? BATCH_HOURS;
+  const held: Held[] = [...(state.held ?? [])];
+  // Due today/tomorrow (or overdue) goes out now; the rest waits for the next batch time.
+  const deliver = async (s: { text: string; items: object[] }, due: string | undefined, line: string) => {
+    if (batchHours.length === 0 || isUrgent(due, today)) {
+      if (!opts.dryRun) await deps.notify(s.text, s.items);
+      return 'sent';
+    }
+    held.push({ text: s.text, items: s.items, line, at: now.toISOString() });
+    return 'held';
+  };
   const pending = (await deps.listNew())
     .filter((m) => !state.done[m.id] && m.internalDate >= state.since)
     .sort((a, b) => a.internalDate - b.internalDate)
@@ -684,7 +746,8 @@ export async function runOnce(
         } else {
           rec.bill = 'no task: suggested';
           const s = suggestionText(review, mail.from, m.id);
-          if (!opts.dryRun) await deps.notify(s.text, s.items);
+          const how = await deliver(s, review.due_date, `Bill: ${(s.items[0] as { title: string }).title}`);
+          if (how === 'held') rec.bill = 'no task: suggested (batched)';
         }
       } catch (e) {
         rec.bill = `could not check tasks: ${(e as Error).message}`;
@@ -696,8 +759,8 @@ export async function runOnce(
         rec.suggested = 'starred: left to the agent';
       } else {
         const s = actionSuggestion(review, mail, m.id);
-        if (!opts.dryRun) await deps.notify(s.text, s.items);
-        rec.suggested = 'yes';
+        const how = await deliver(s, review.due_date, `To do: ${(s.items[0] as { title: string }).title}`);
+        rec.suggested = how === 'held' ? 'yes (batched)' : 'yes';
       }
     }
     state.done[m.id] = rec;
@@ -707,6 +770,7 @@ export async function runOnce(
   const hour = Number(
     new Intl.DateTimeFormat('en-GB', { timeZone: deps.timezone, hour: 'numeric', hourCycle: 'h23' }).format(now),
   );
+  let digest: string | null = null;
   if (hour >= opts.digestHour && state.digestSentFor !== today) {
     const todays = Object.values(state.done).filter((r) => localDate(new Date(r.at), deps.timezone) === today);
     if (todays.length > 0) {
@@ -724,11 +788,28 @@ export async function runOnce(
       const actions = todays.filter((r) => r.category === 'action');
       if (actions.length) lines.push('', '**Needs action**', ...actions.slice(0, 20).map((r) => `- ${r.action}`));
       lines.push('', '_Mark this Useful or Not useful; tell bono "trial: wrong about …" to note a mistake._');
-      const text = lines.join('\n');
-      if (!opts.dryRun) await deps.notify(text.length > 1950 ? `${text.slice(0, 1940)}\n…` : text);
+      digest = lines.join('\n');
     }
     state.digestSentFor = today;
   }
+
+  // Batch times: everything held goes out as one card (with the daily summary when it is due too).
+  let batch: { text: string; items: object[] } | null = null;
+  const slot = currentBatch(hour, batchHours);
+  if (slot !== null && state.batchSentFor !== `${today}@${slot}`) {
+    if (held.length) batch = batchCard(held);
+    held.length = 0;
+    state.batchSentFor = `${today}@${slot}`;
+  }
+  if (batch || digest) {
+    const text = [batch?.text, digest].filter(Boolean).join('\n\n');
+    if (!opts.dryRun)
+      await deps.notify(
+        text.length > 1950 ? `${text.slice(0, 1940)}\n…` : text,
+        batch?.items.length ? batch.items : undefined,
+      );
+  }
+  state.held = held;
 
   // Keep 30 days of history.
   const cutoff = now.getTime() - 30 * 86400000;
@@ -1120,7 +1201,7 @@ async function runProfile(
           'Mail review',
           '--category',
           // Bill suggestions and the daily digest are rateable (Useful / Not useful in the app).
-          /^\*\*(New bill|To do from email|Mail review)/.test(text) ? 'suggestion' : 'notice',
+          /^\*\*(New bill|To do from email|From email|Mail review)/.test(text) ? 'suggestion' : 'notice',
         ],
         { timeout: 30_000 },
       );
@@ -1133,7 +1214,7 @@ async function runProfile(
   try {
     result = await runOnce(deps, state, packages, {
       maxPerRun: Number(env.MAIL_REVIEW_MAX_PER_RUN ?? 25),
-      digestHour: Number(env.MAIL_REVIEW_DIGEST_HOUR ?? 18),
+      digestHour: Number(env.MAIL_REVIEW_DIGEST_HOUR ?? 21),
       dryRun,
       schoolSenders: school.senders,
     });
