@@ -15,6 +15,7 @@ import {
   CalendarReader,
   collectAlerts,
   collectServices,
+  servicesSection,
   gatusLive,
   collectScheduledTasks,
   collectTasks,
@@ -334,6 +335,20 @@ describe('Ops', () => {
     expect(s).toMatchObject({
       summary: '1 of 2 up',
       rows: [{ title: 'Plex', detail: 'Media', status: 'bad', time: 't2' }],
+    });
+  });
+
+  it('excludes backup-group endpoints from services when requested', () => {
+    const s = servicesSection(
+      [
+        { name: 'App', group: 'Apps', results: [{ success: true, timestamp: 't1' }] },
+        { name: 'Nightly Backup', group: 'Backups', results: [{ success: false, timestamp: 't2' }] },
+      ],
+      { excludeGroups: ['backups'] },
+    );
+    expect(s).toMatchObject({
+      summary: 'All 1 up',
+      rows: [],
     });
   });
 

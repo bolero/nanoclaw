@@ -714,9 +714,12 @@ export function gatusLive(list: GatusStatus[]): GatusLive {
   };
 }
 
-export function servicesSection(list: GatusStatus[]): Section {
+export function servicesSection(list: GatusStatus[], opts?: { excludeGroups?: string[] }): Section {
   const section: Section = { id: 'services', kind: 'rows', title: 'Services' };
-  const withResult = list.filter((s) => s.results?.length);
+  const excluded = new Set((opts?.excludeGroups ?? []).map((g) => g.toLowerCase()));
+  const withResult = list.filter(
+    (s) => s.results?.length && !excluded.has((s.group ?? '').toLowerCase()),
+  );
   const failing = withResult.filter((s) => !s.results![s.results!.length - 1]!.success);
   return {
     ...section,
@@ -1246,14 +1249,20 @@ export async function buildDashboard(opts: {
   // One Gatus read feeds both the Services section and the alert recovery check.
   const gatus = d.gatus_url ? fetchGatus(d.gatus_url, fetchFn) : Promise.reject(new Error('no Gatus URL configured'));
   gatus.catch(() => {});
-  const [weather, events, services, approvals, tasks, feedback] = await Promise.all([
+  const opsSources = loadOpsSources(d.ops_sources_file);
+  const extraOpsPromise = collectExtraOpsSections(opsSources, d.gatus_url, opts.fetchFn);
+  const [weather, events, approvals, tasks, feedback, extraOps] = await Promise.all([
     guard('weather', 'Weather', 'weather', () => collectWeather(d.weather, fetchFn)),
     guard('events', 'Calendar', 'events', () => collectEvents(opts.cfg, opts.reader, opts.tz, opts.now)),
-    guard('services', 'Services', 'rows', async () => servicesSection(await gatus)),
     guard('approvals', 'Pending approvals', 'rows', () => collectApprovals(opts.ncl)),
     guard('tasks', 'Scheduled tasks', 'rows', () => collectScheduledTasks(opts.ncl, opts.tz, opts.readLog)),
     guard('feedback', 'Suggestions, last 7 days', 'rows', () => collectFeedback(opts.ncl)),
+    extraOpsPromise,
   ]);
+  const hasBackupsSection = extraOps.some((s) => s.id === 'backups');
+  const services = await guard('services', 'Services', 'rows', async () =>
+    servicesSection(await gatus, hasBackupsSection ? { excludeGroups: ['backups'] } : undefined),
+  );
   const live = await gatus.then(gatusLive, () => null);
   const alerts = await guard('alerts', 'Alerts, last 24 h', 'rows', () => collectAlerts(opts.alertsDb, opts.now, live));
   const listNames = new Map(opts.cfg.reminders.lists.map((l) => [l.id, l.name]));
@@ -1311,7 +1320,6 @@ export async function buildDashboard(opts: {
     });
   }
   const mailReview = opts.mailReviewDir ? collectMailReview(opts.mailReviewDir, opts.now) : null;
-  const extraOps = await collectExtraOpsSections(loadOpsSources(d.ops_sources_file), d.gatus_url, opts.fetchFn);
   const prev = (board: Board, id: string) =>
     opts.previous?.boards
       .find((b) => b.id === board.id && b.audience.join(',') === board.audience.join(','))
