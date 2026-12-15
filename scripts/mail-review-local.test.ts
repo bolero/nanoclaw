@@ -83,7 +83,10 @@ describe('mail-review-local model contract', () => {
       'PG&E',
     );
     expect(reply).toBe('add bill PG&E $123.45 due 2026-12-03');
-    expect(text).toContain('No open task');
+    expect(text).toContain('No open reminder');
+    expect(text).not.toMatch(/OmniFocus|trial/);
+    const none = suggestionText({ category: 'bill', summary: 's', payee: 'WorldStrides', amount: 'none' }, 'x');
+    expect(none.text).toMatch(/^\*\*New bill: WorldStrides\*\*/);
     expect(items[0]).toMatchObject({ actions: ['add', 'dismiss'], title: 'PG&E $123.45 due 2026-12-03' });
   });
 

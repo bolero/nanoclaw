@@ -1,11 +1,11 @@
 /**
- * Local mail review (trial): every new email is cleaned up deterministically and classified by a
+ * Mail review: every new email is cleaned up deterministically and classified by a
  * LOCAL model (Ollama on the home network). No cloud model sees the mail. Separate from the
  * starred-mail and triage flows.
  *
  *   packages → a "Packages" list the dashboard shows on Today (carrier, tracking, ETA)
- *   bills    → checked against open OmniFocus tasks in the bills project and Reminders (read-only
- *              bridge key: nothing is changed). No matching task → one suggestion in the owner's
+ *   bills    → checked against open reminders (read-only bridge key: nothing is changed).
+ *              OmniFocus is read-only now; an omnifocus_url is still honoured if set, but unused. No matching task → one suggestion in the owner's
  *              Home chat with a tap-to-send reply that asks bono to add it.
  *   school   → mail from the kids' school and activities (a sender watchlist, or the model's own
  *              "school" call) is handed to the family agent as one task per run, so it can highlight
@@ -218,22 +218,21 @@ export function suggestionText(
   messageId = 'x',
 ): { text: string; reply: string; items: object[] } {
   const payee = (r.payee ?? emailFrom).slice(0, 18);
-  const amount = r.amount ? ` ${r.amount}` : '';
+  // The model sometimes fills amount with "none" or "unknown": show it only if it has a number.
+  const amount = r.amount && /\d/.test(r.amount) ? ` ${r.amount}` : '';
   const due = r.due_date ? ` due ${r.due_date}` : '';
   const reply = `add bill ${payee}${amount}${due}`.slice(0, 60);
   const text = [
     `**New bill: ${payee}${amount}${r.due_date ? `, due ${r.due_date}` : ''}**`,
     `${r.summary}`,
-    'No open task for it in OmniFocus bills or Reminders.',
-    '',
-    '_Local mail review (trial): read and classified on the home network only._',
+    'No open reminder for it yet.',
   ].join('\n');
   const items = [
     {
       id: `bill:${messageId.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}`,
       title: reply.replace(/^add bill /, ''),
-      detail: 'No open task in OmniFocus bills or Reminders',
-      next: 'Add a task for it to OmniFocus bills',
+      detail: 'No open reminder for it',
+      next: 'Add a reminder for it to Bills',
       actions: ['add', 'dismiss'],
     },
   ];
@@ -256,8 +255,6 @@ export function actionSuggestion(
     `**To do from email: ${action}**`,
     r.summary,
     `From ${email.from}${email.subject ? ` · ${email.subject}` : ''}`,
-    '',
-    '_Local mail review (trial): read and classified on the home network only._',
   ].join('\n');
   const items = [
     {
@@ -715,7 +712,7 @@ export async function runOnce(
     if (todays.length > 0) {
       const count = (c: string) => todays.filter((r) => r.category === c).length;
       const lines = [
-        `**Local mail review (trial), ${today}**`,
+        `**Mail review, ${today}**`,
         `${todays.length} emails reviewed on the home network: ${count('package')} packages, ${count('bill')} bills, ${count('action')} need action, ${count('school')} school, ${count('info')} info, ${count('ignore')} ignored.`,
       ];
       const schools = todays.filter((r) => r.category === 'school');
@@ -981,18 +978,7 @@ async function handOverSchool(
       const text = [`**School: ${i.subject || i.summary}**`, i.summary, `From ${i.from}`].join('\n');
       await promisify(execFile)(
         ncl,
-        [
-          'app',
-          'notify',
-          '--user',
-          i.mailbox,
-          '--text',
-          text,
-          '--sender',
-          'Mail review (local)',
-          '--category',
-          'notice',
-        ],
+        ['app', 'notify', '--user', i.mailbox, '--text', text, '--sender', 'Mail review', '--category', 'notice'],
         { timeout: 30_000 },
       ).catch(() => undefined);
     }
@@ -1131,10 +1117,10 @@ async function runProfile(
           '--text',
           text,
           '--sender',
-          'Mail review (local)',
+          'Mail review',
           '--category',
           // Bill suggestions and the daily digest are rateable (Useful / Not useful in the app).
-          /^\*\*(New bill|To do from email|Local mail review)/.test(text) ? 'suggestion' : 'notice',
+          /^\*\*(New bill|To do from email|Mail review)/.test(text) ? 'suggestion' : 'notice',
         ],
         { timeout: 30_000 },
       );

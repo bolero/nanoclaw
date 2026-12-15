@@ -1013,7 +1013,7 @@ export function collectMailReview(root: string, now = new Date()): Section | nul
   const rows = mailReviewDirs(root)
     .map((d) => mailReviewRow(d, now))
     .filter((r): r is Row => r !== null);
-  return rows.length ? { id: 'mail-review', kind: 'rows', title: 'Local mail review (trial)', rows } : null;
+  return rows.length ? { id: 'mail-review', kind: 'rows', title: 'Mail review', rows } : null;
 }
 
 function mailReviewRow(dir: string, now: Date): Row | null {
