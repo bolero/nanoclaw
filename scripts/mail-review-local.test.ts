@@ -10,6 +10,10 @@ import {
   preprocess,
   runOnce,
   actionSuggestion,
+  batchCard,
+  dueBadge,
+  friendlyDate,
+  friendlyText,
   currentBatch,
   isoDates,
   planSchool,
@@ -86,13 +90,15 @@ describe('mail-review-local model contract', () => {
     const { reply, text, items } = suggestionText(
       { category: 'bill', summary: 'Statement ready', payee: 'PG&E', amount: '$123.45', due_date: '2026-12-03' },
       'PG&E',
+      'x',
+      '2026-11-30',
     );
     expect(reply).toBe('add bill PG&E $123.45 due 2026-12-03');
-    expect(text).toContain('No open reminder');
+    expect(text).toBe('**New bill: PG&E $123.45, due Thu Dec 3**\nStatement ready');
     expect(text).not.toMatch(/OmniFocus|trial/);
     const none = suggestionText({ category: 'bill', summary: 's', payee: 'WorldStrides', amount: 'none' }, 'x');
     expect(none.text).toMatch(/^\*\*New bill: WorldStrides\*\*/);
-    expect(items[0]).toMatchObject({ actions: ['add', 'dismiss'], title: 'PG&E $123.45 due 2026-12-03' });
+    expect(items[0]).toMatchObject({ actions: ['add', 'dismiss'], title: 'PG&E $123.45 · due Thu Dec 3' });
   });
 
   it('merges package updates by tracking number and expires old ones', () => {
@@ -238,6 +244,7 @@ describe('mail-review-local model contract', () => {
 describe('mail-review-local run', () => {
   function deps(reviews: Record<string, string>, tasks = [{ source: 'omnifocus' as const, title: 'Airtel bill' }]) {
     const notes: string[] = [];
+    const cards: object[] = [];
     const d: Deps = {
       timezone: 'America/Los_Angeles',
       now: () => NOW,
@@ -246,11 +253,12 @@ describe('mail-review-local run', () => {
       classify: async (_s, user) => reviews[user.match(/Subject: (\S+)/)![1]],
       pickTask: async () => null,
       billTasks: async () => tasks,
-      notify: async (t) => {
+      notify: async (t, _items, card) => {
         notes.push(t);
+        if (card) cards.push(card);
       },
     };
-    return { d, notes };
+    return { d, notes, cards };
   }
 
   it('suggests only uncovered bills, tracks packages and never repeats', async () => {
@@ -284,7 +292,7 @@ describe('mail-review-local run', () => {
   });
 
   it('sends one digest a day after the digest hour', async () => {
-    const { d, notes } = deps({
+    const { d, notes, cards } = deps({
       m1: '{"category":"action","summary":"Form due","action":"Sign the field-trip form by Fri"}',
     });
     const state: State = { since: 0, done: {} };
@@ -292,8 +300,13 @@ describe('mail-review-local run', () => {
     await runOnce(d, state, [], { maxPerRun: 10, digestHour: 10 });
     // 11:30: the undated to-do waits for the 9:00 batch (not yet sent today), and the summary rides along.
     expect(notes).toHaveLength(1);
-    expect(notes[0]).toMatch(/^\*\*To do from email: Sign the field-trip form by Fri\*\*/);
+    // With the summary riding along, even one suggestion becomes the batch card.
+    expect(notes[0]).toMatch(/^\*\*From email: 1 to look at\*\*\n- To do: Sign the field-trip form by Fri/);
     expect(notes[0]).toMatch(/Needs action\*\*\n- Sign the field-trip form/);
+    const card = cards[0] as { title: string; subtitle: string; blocks: { type: string; title?: string }[] };
+    expect(card.title).toBe('1 from email to look at');
+    expect(card.subtitle).toBe('Mail review · 9 am');
+    expect(card.blocks.map((b) => b.title ?? b.type)).toEqual(['chips', 'text', 'metrics', 'To-dos']);
   });
 
   it('sends due today/tomorrow at once and holds the rest for the next batch time', async () => {
@@ -319,7 +332,7 @@ describe('mail-review-local run', () => {
     await runOnce(d, state, [], { maxPerRun: 10, digestHour: 23 });
     expect(notes).toHaveLength(2);
     expect(notes[1]).toMatch(
-      /^\*\*From email: 2 to look at\*\*\n- To do: Book camp \(due 2026-12-20\)\n- Bill: PG&E \$120/,
+      /^\*\*From email: 2 to look at\*\*\n- To do: Book camp · due Sun Dec 20\n- Bill: PG&E \$120/,
     );
     expect(items[1].map((i) => (i as { id: string }).id)).toEqual(['mailaction:m2', 'bill:m3']);
     expect(state.held).toEqual([]);
@@ -327,6 +340,56 @@ describe('mail-review-local run', () => {
     clock = new Date('2026-11-16T22:20:00Z'); // same batch time: nothing more
     await runOnce(d, state, [], { maxPerRun: 10, digestHour: 23 });
     expect(notes).toHaveLength(2);
+  });
+
+  it('formats dates, badges and the batch card', () => {
+    const today = '2026-12-15';
+    expect(friendlyDate('2026-12-15', today)).toBe('today');
+    expect(friendlyDate('2026-12-16', today)).toBe('tomorrow');
+    expect(friendlyDate('2027-01-09', today)).toBe('Sat Jan 9, 2027');
+    expect(friendlyDate('soon', today)).toBeUndefined();
+    expect(dueBadge('2026-12-14', today)).toEqual({ text: 'Overdue · Mon Dec 14', tint: 'red' });
+    expect(dueBadge('2026-12-16', today)).toEqual({ text: 'Due tomorrow', tint: 'amber' });
+    expect(dueBadge('2026-12-20', today)?.tint).toBe('gray');
+
+    const bill = suggestionText(
+      { category: 'bill', summary: 'Final payment', payee: 'WorldStrides', due_date: '2027-01-09' },
+      'WorldStrides',
+      'm1',
+      today,
+    );
+    expect(bill.card).toMatchObject({
+      title: 'WorldStrides',
+      subtitle: 'Bill · from WorldStrides',
+      badge: { text: 'Due Sat Jan 9, 2027', tint: 'gray' },
+      summary: 'Final payment',
+    });
+    expect(friendlyText('Final payment due on 2027-01-09; paid 2026-12-15.', today)).toBe(
+      'Final payment due on Sat Jan 9, 2027; paid today.',
+    );
+    const todo = actionSuggestion(
+      { category: 'action', summary: 'Camp form', action: 'Sign camp form', due_date: '2026-12-18' },
+      { from: 'Camp', subject: 'Forms' },
+      'm2',
+      today,
+    );
+    const at = '2026-12-15T10:00:00Z';
+    const b = batchCard(
+      [
+        { ...bill, at },
+        { ...todo, at },
+      ],
+      today,
+      14,
+    );
+    expect(b.card).toMatchObject({ title: '2 from email to look at', subtitle: 'Mail review · 2 pm' });
+    expect((b.card.blocks as { items: { text: string }[] }[])[0].items.map((i) => i.text)).toEqual([
+      '1 bill',
+      '1 to-do',
+    ]);
+    // Soonest due first.
+    expect(b.items.map((i) => (i as { id: string }).id)).toEqual(['mailaction:m2', 'bill:m1']);
+    expect(batchCard([{ ...bill, at }], today, 14).card).toBe(bill.card);
   });
 
   it('decides urgency and batch times', () => {
@@ -366,9 +429,9 @@ describe('mail-review-local run', () => {
     expect(notes).toHaveLength(1);
     expect(items[0][0]).toEqual({
       id: 'mailaction:m1',
-      title: 'Confirm Fall Camp attendance (due 2026-11-19)',
-      detail: 'School · due 2026-11-19',
-      next: 'Add a reminder due 2026-11-19',
+      title: 'Confirm Fall Camp attendance · due Thu Nov 19',
+      detail: 'To do · from School',
+      next: 'Add a reminder',
       actions: ['add', 'dismiss'],
     });
     expect(state.done.m2.suggested).toMatch(/starred/);
@@ -550,8 +613,8 @@ describe('mail-review-local school mail', () => {
     await runOnce(solo.d, { since: 0, done: {} }, [], { maxPerRun: 10, digestHour: 10, schoolSenders: senders });
     // Not due soon: held for the 9:00 batch, which goes out in the same run with the summary.
     expect(solo.notes).toHaveLength(1);
-    expect(solo.notes[0]).toMatch(/^\*\*School: m3\*\*\nRecital Dec 5/);
-    expect(solo.notes[0]).toMatch(/\*\*School\*\*\n- Recital Dec 5 — posted \(batched\)/);
+    expect(solo.notes[0]).toMatch(/^\*\*From email: 1 to look at\*\*\n- School: m3/);
+    expect(solo.notes[0]).toMatch(/\*\*School\*\*\n- Recital Dec 5$/m);
   });
 
   it('matches senders, builds the Gmail query, dedupes and marks email text as data', () => {

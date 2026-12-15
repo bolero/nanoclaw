@@ -217,31 +217,83 @@ export function matchByName(payee: string, tasks: TaskRef[]): TaskRef | null {
   return tasks.find((t) => words.some((w) => norm(t.title).split(' ').includes(w))) ?? null;
 }
 
+/** A suggestion as the app shows it: a rich card, Add / Dismiss rows, and plain text for the push and old apps. */
+export interface Suggestion {
+  text: string;
+  items: object[];
+  card: Record<string, unknown>;
+  kind: 'bill' | 'action' | 'school';
+  due?: string;
+  /** One line for the batch card's plain text. */
+  line: string;
+}
+
+function addDays(iso: string, n: number): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** "today", "tomorrow", "Fri Jan 9" (with the year when it is not this year). */
+export function friendlyDate(iso: string | undefined, today: string): string | undefined {
+  if (!iso || !ISO.test(iso)) return undefined;
+  if (iso === today) return 'today';
+  if (iso === addDays(today, 1)) return 'tomorrow';
+  const d = new Date(`${iso}T12:00:00Z`);
+  const wd = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+  const md = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return `${wd} ${md}${iso.slice(0, 4) !== today.slice(0, 4) ? `, ${iso.slice(0, 4)}` : ''}`;
+}
+
+/** Header badge: red when overdue or due today, amber tomorrow, gray later. */
+export function dueBadge(iso: string | undefined, today: string): { text: string; tint: string } | undefined {
+  const f = friendlyDate(iso, today);
+  if (!f || !iso) return undefined;
+  if (iso < today) return { text: `Overdue · ${f}`.slice(0, 24), tint: 'red' };
+  return { text: `Due ${f}`.slice(0, 24), tint: iso === today ? 'red' : f === 'tomorrow' ? 'amber' : 'gray' };
+}
+
+/** The model writes dates as YYYY-MM-DD in its summaries; show them the way people read them. */
+export function friendlyText(text: string, today: string): string {
+  return text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => friendlyDate(d, today) ?? d);
+}
+
+const todayUtc = () => new Date().toISOString().slice(0, 10);
+const msgId = (id: string) => id.replace(/[^A-Za-z0-9]/g, '').slice(0, 40);
+
 export function suggestionText(
   r: Review,
   emailFrom: string,
   messageId = 'x',
-): { text: string; reply: string; items: object[] } {
-  const payee = (r.payee ?? emailFrom).slice(0, 18);
+  today = todayUtc(),
+): Suggestion & { reply: string } {
+  const payee = cleanLine(r.payee ?? emailFrom, 40);
   // The model sometimes fills amount with "none" or "unknown": show it only if it has a number.
   const amount = r.amount && /\d/.test(r.amount) ? ` ${r.amount}` : '';
-  const due = r.due_date ? ` due ${r.due_date}` : '';
-  const reply = `add bill ${payee}${amount}${due}`.slice(0, 60);
-  const text = [
-    `**New bill: ${payee}${amount}${r.due_date ? `, due ${r.due_date}` : ''}**`,
-    `${r.summary}`,
-    'No open reminder for it yet.',
-  ].join('\n');
+  const due = r.due_date && ISO.test(r.due_date) ? r.due_date : undefined;
+  const when = friendlyDate(due, today);
+  const reply = `add bill ${payee.slice(0, 18)}${amount}${due ? ` due ${due}` : ''}`.slice(0, 60);
+  const title = `${payee}${amount}`;
+  const text = [`**New bill: ${title}${when ? `, due ${when}` : ''}**`, friendlyText(r.summary, today)].join('\n');
   const items = [
     {
-      id: `bill:${messageId.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}`,
-      title: reply.replace(/^add bill /, ''),
-      detail: 'No open reminder for it',
-      next: 'Add a reminder for it to Bills',
+      id: `bill:${msgId(messageId)}`,
+      // The agent gets this title when Add is tapped, so it carries the date.
+      title: `${title}${when ? ` · due ${when}` : ''}`.slice(0, 140),
+      detail: 'Bill · no reminder for it yet',
+      next: 'Add a reminder to Bills',
       actions: ['add', 'dismiss'],
     },
   ];
-  return { text, reply, items };
+  const card = {
+    kind: 'bill',
+    subtitle: `Bill · from ${cleanLine(emailFrom, 50)}`,
+    title,
+    badge: dueBadge(due, today),
+    summary: friendlyText(r.summary, today),
+    blocks: [],
+  };
+  return { text, reply, items, card, kind: 'bill', due, line: `Bill: ${items[0].title}` };
 }
 
 /**
@@ -253,24 +305,56 @@ export function actionSuggestion(
   r: Review,
   email: { from: string; subject: string },
   messageId = 'x',
-): { text: string; items: object[] } {
+  today = todayUtc(),
+): Suggestion {
   const action = cleanLine(r.action ?? r.summary, 120);
   const due = r.due_date && ISO.test(r.due_date) ? r.due_date : undefined;
-  const text = [
-    `**To do from email: ${action}**`,
-    r.summary,
-    `From ${email.from}${email.subject ? ` · ${email.subject}` : ''}`,
-  ].join('\n');
+  const when = friendlyDate(due, today);
+  const from = cleanLine(email.from, 50);
+  const text = [`**To do from email: ${action}${when ? `, due ${when}` : ''}**`, r.summary, `From ${from}`].join('\n');
   const items = [
     {
-      id: `mailaction:${messageId.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}`,
-      title: `${action}${due ? ` (due ${due})` : ''}`.slice(0, 140),
-      detail: `${email.from}${due ? ` · due ${due}` : ''}`.slice(0, 80),
-      next: due ? `Add a reminder due ${due}` : 'Add a reminder',
+      id: `mailaction:${msgId(messageId)}`,
+      title: `${action}${when ? ` · due ${when}` : ''}`.slice(0, 140),
+      detail: `To do · from ${from}`.slice(0, 80),
+      next: 'Add a reminder',
       actions: ['add', 'dismiss'],
     },
   ];
-  return { text, items };
+  const card = {
+    kind: 'todo',
+    subtitle: `To do · from ${from}`,
+    title: action,
+    badge: dueBadge(due, today),
+    summary: r.summary !== action ? friendlyText(r.summary, today) : undefined,
+    blocks: email.subject
+      ? [{ type: 'fields', items: [{ label: 'Email', value: cleanLine(email.subject, 160) }] }]
+      : [],
+  };
+  return { text, items, card, kind: 'action', due, line: `To do: ${items[0].title}` };
+}
+
+/** School mail posted to the person's own Home chat (only when no family agent is set up). */
+export function schoolSuggestion(
+  r: Review,
+  email: { from: string; subject: string },
+  due: string | undefined,
+  today = todayUtc(),
+): Suggestion {
+  const title = cleanLine(email.subject || r.summary, 120);
+  const when = friendlyDate(due, today);
+  const from = cleanLine(email.from, 50);
+  const todo = r.action ? `${r.action}${when ? ` (by ${when})` : ''}` : undefined;
+  const text = [`**School: ${title}**`, r.summary, ...(todo ? [`To do: ${todo}`] : []), `From ${from}`].join('\n');
+  const card = {
+    kind: 'school',
+    subtitle: `School · from ${from}`,
+    title,
+    badge: dueBadge(due, today),
+    summary: friendlyText(r.summary, today),
+    blocks: todo ? [{ type: 'fields', items: [{ label: 'To do', value: todo }] }] : [],
+  };
+  return { text, items: [], card, kind: 'school', due, line: `School: ${title}${when ? ` · ${when}` : ''}` };
 }
 
 // ---------- packages ----------
@@ -478,7 +562,7 @@ export interface Deps {
   classify(system: string, user: string): Promise<string>;
   pickTask(payee: string, tasks: TaskRef[]): Promise<string | null>;
   billTasks(): Promise<TaskRef[]>;
-  notify(text: string, items?: object[]): Promise<void>;
+  notify(text: string, items?: object[], card?: object): Promise<void>;
   /** Hand a school mail to the family agent (collected and sent once per run). */
   school?(item: SchoolItem): void;
   now(): Date;
@@ -506,13 +590,7 @@ export interface State {
   batchSentFor?: string;
 }
 
-export interface Held {
-  text: string;
-  items?: object[];
-  /** One-line summary for the combined card. */
-  line: string;
-  at: string;
-}
+export type Held = Suggestion & { at: string };
 
 /** Local hours when held suggestions go out together (owner choice 2026-12-15). */
 export const BATCH_HOURS = [7, 9, 14, 17, 21];
@@ -531,15 +609,124 @@ export function currentBatch(hour: number, hours = BATCH_HOURS): number | null {
   return past.length ? Math.max(...past) : null;
 }
 
-/** One card for everything held: each item keeps its own Add / Dismiss. */
-export function batchCard(held: Held[]): { text: string; items: object[] } {
-  if (held.length === 1) return { text: held[0].text, items: held[0].items ?? [] };
-  const lines = held.slice(0, 20).map((h) => `- ${h.line}`);
-  if (held.length > 20) lines.push(`- …and ${held.length - 20} more`);
+export function hourLabel(h: number): string {
+  return h === 0 ? '12 am' : h < 12 ? `${h} am` : h === 12 ? '12 pm' : `${h - 12} pm`;
+}
+
+const KIND_LABEL = { bill: ['bill', 'bills'], action: ['to-do', 'to-dos'], school: ['school', 'school'] } as const;
+
+/**
+ * One card for everything held, soonest due first: a count line, school notices as a list, and an
+ * Add / Dismiss row for each bill and to-do.
+ */
+export function batchCard(
+  held: Held[],
+  today: string,
+  slot: number,
+  group = held.length > 1,
+): Pick<Suggestion, 'text' | 'items' | 'card'> {
+  if (!group) return { text: held[0].text, items: held[0].items, card: held[0].card };
+  const sorted = [...held].sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999'));
+  const chips = (['bill', 'action', 'school'] as const)
+    .map((k) => [k, sorted.filter((h) => h.kind === k).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => ({ text: `${n} ${KIND_LABEL[k][n === 1 ? 0 : 1]}`, tint: 'blue' }));
+  const school = sorted.filter((h) => h.kind === 'school');
+  const blocks: object[] = [{ type: 'chips', items: chips }];
+  if (school.length)
+    blocks.push({
+      type: 'list',
+      title: 'School',
+      style: 'plain',
+      items: school.slice(0, 24).map((h) => ({
+        text: String(h.card.title),
+        detail: h.card.summary ? String(h.card.summary).slice(0, 200) : undefined,
+        trailing: friendlyDate(h.due, today),
+      })),
+    });
+  const lines = sorted.slice(0, 20).map((h) => `- ${h.line}`);
+  if (sorted.length > 20) lines.push(`- …and ${sorted.length - 20} more`);
   return {
     text: [`**From email: ${held.length} to look at**`, ...lines].join('\n'),
-    items: held.flatMap((h) => h.items ?? []),
+    items: sorted.flatMap((h) => h.items),
+    card: {
+      kind: 'batch',
+      subtitle: `Mail review · ${hourLabel(slot)}`,
+      title: `${held.length} from email to look at`,
+      blocks,
+    },
   };
+}
+
+/** Plain-language status for the summary's rows. */
+function billStatus(b: string | undefined): string | undefined {
+  if (!b) return undefined;
+  const covered = b.match(/^covered by "(.*)"$/);
+  if (covered) return `Reminder: ${covered[1]}`;
+  if (b.startsWith('no task')) return 'Suggested';
+  if (b.startsWith('could not check')) return 'Could not check reminders';
+  return b;
+}
+
+/** The daily summary: counts on top, then what came in, a few lines per kind. */
+export function digestCard(
+  todays: State['done'][string][],
+  today: string,
+): { text: string; title: string; summary: string; blocks: object[] } {
+  const count = (c: string) => todays.filter((r) => r.category === c).length;
+  const list = (title: string, rows: { text: string; detail?: string }[]) => {
+    const items = rows
+      .slice(0, 8)
+      .map((r) => ({ text: cleanLine(friendlyText(r.text, today), 200), detail: r.detail }));
+    if (rows.length > 8) items.push({ text: `+${rows.length - 8} more`, detail: undefined });
+    return rows.length ? [{ type: 'list', title, style: 'plain', items }] : [];
+  };
+  const of = (c: string) => todays.filter((r) => r.category === c);
+  const rest = (
+    [
+      ['package', 'package', 'packages'],
+      ['info', 'for information', 'for information'],
+      ['ignore', 'ignored', 'ignored'],
+    ] as const
+  )
+    .map(([c, one, many]) => [count(c), count(c) === 1 ? one : many] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, w]) => `${n} ${w}`);
+  const summary = `${todays.length} email${todays.length === 1 ? '' : 's'} reviewed${rest.length ? `: ${rest.join(', ')}` : ''}.`;
+  const blocks = [
+    {
+      type: 'metrics',
+      items: [
+        { value: String(count('bill')), label: 'Bills' },
+        { value: String(count('action')), label: 'To-dos' },
+        { value: String(count('school')), label: 'School' },
+        { value: String(count('package')), label: 'Packages' },
+      ],
+    },
+    ...list(
+      'School',
+      of('school').map((r) => ({ text: r.summary })),
+    ),
+    ...list(
+      'Bills',
+      of('bill').map((r) => ({ text: r.summary, detail: billStatus(r.bill) })),
+    ),
+    ...list(
+      'To-dos',
+      of('action').map((r) => ({ text: r.action ?? r.summary })),
+    ),
+  ];
+  const lines = [
+    `**Mail review, ${today}**`,
+    `${todays.length} emails reviewed: ${count('package')} packages, ${count('bill')} bills, ${count('action')} need action, ${count('school')} school, ${count('info')} info, ${count('ignore')} ignored.`,
+  ];
+  for (const [t, rows] of [
+    ['School', of('school').map((r) => r.summary)],
+    ['Bills', of('bill').map((r) => `${r.summary}${billStatus(r.bill) ? ` — ${billStatus(r.bill)}` : ''}`)],
+    ['Needs action', of('action').map((r) => r.action ?? r.summary)],
+  ] as const)
+    if (rows.length) lines.push('', `**${t}**`, ...rows.slice(0, 15).map((x) => `- ${x}`));
+  return { text: lines.join('\n'), title: "Today's mail", summary, blocks };
 }
 
 export interface SchoolItem {
@@ -682,14 +869,17 @@ export async function runOnce(
   let reviewed = 0;
   let tasks: TaskRef[] | null = null;
   const batchHours = opts.batchHours ?? BATCH_HOURS;
-  const held: Held[] = [...(state.held ?? [])];
+  // Suggestions held before cards existed (2026-12-15) get a plain card.
+  const held: Held[] = (state.held ?? []).map((h) =>
+    h.card ? h : { ...h, items: h.items ?? [], kind: 'action', card: { title: h.line, blocks: [] } },
+  );
   // Due today/tomorrow (or overdue) goes out now; the rest waits for the next batch time.
-  const deliver = async (s: { text: string; items: object[] }, due: string | undefined, line: string) => {
-    if (batchHours.length === 0 || isUrgent(due, today)) {
-      if (!opts.dryRun) await deps.notify(s.text, s.items.length ? s.items : undefined);
+  const deliver = async (s: Suggestion, urgent = isUrgent(s.due, today)) => {
+    if (batchHours.length === 0 || urgent) {
+      if (!opts.dryRun) await deps.notify(s.text, s.items.length ? s.items : undefined, s.card);
       return 'sent';
     }
-    held.push({ text: s.text, items: s.items, line, at: now.toISOString() });
+    held.push({ ...s, at: now.toISOString() });
     return 'held';
   };
   const pending = (await deps.listNew())
@@ -762,17 +952,8 @@ export async function runOnce(
         if (!opts.dryRun) deps.school(item);
         rec.school = 'handed to family';
       } else {
-        const text = [
-          `**School: ${mail.subject || review.summary}**`,
-          review.summary,
-          ...(review.action ? [`To do: ${review.action}${review.due_date ? ` (by ${review.due_date})` : ''}`] : []),
-          `From ${mail.from}`,
-        ].join('\n');
-        const how = await deliver(
-          { text, items: [] },
-          schoolUrgent(item, today) ? today : review.due_date,
-          `School: ${cleanLine(mail.subject || review.summary, 100)}`,
-        );
+        const s = schoolSuggestion(review, mail, review.due_date, today);
+        const how = await deliver(s, schoolUrgent(item, today));
         rec.school = how === 'held' ? 'posted (batched)' : 'posted';
       }
     } else if (review.category === 'package' && isFoodDelivery(mail.from, mail.address, mail.subject)) {
@@ -804,8 +985,7 @@ export async function runOnce(
           rec.bill = `covered by "${picked}"`;
         } else {
           rec.bill = 'no task: suggested';
-          const s = suggestionText(review, mail.from, m.id);
-          const how = await deliver(s, review.due_date, `Bill: ${(s.items[0] as { title: string }).title}`);
+          const how = await deliver(suggestionText(review, mail.from, m.id, today));
           if (how === 'held') rec.bill = 'no task: suggested (batched)';
         }
       } catch (e) {
@@ -817,8 +997,7 @@ export async function runOnce(
       if (mail.starred) {
         rec.suggested = 'starred: left to the agent';
       } else {
-        const s = actionSuggestion(review, mail, m.id);
-        const how = await deliver(s, review.due_date, `To do: ${(s.items[0] as { title: string }).title}`);
+        const how = await deliver(actionSuggestion(review, mail, m.id, today));
         rec.suggested = how === 'held' ? 'yes (batched)' : 'yes';
       }
     }
@@ -829,44 +1008,46 @@ export async function runOnce(
   const hour = Number(
     new Intl.DateTimeFormat('en-GB', { timeZone: deps.timezone, hour: 'numeric', hourCycle: 'h23' }).format(now),
   );
-  let digest: string | null = null;
+  let digest: ReturnType<typeof digestCard> | null = null;
   if (hour >= opts.digestHour && state.digestSentFor !== today) {
     const todays = Object.values(state.done).filter((r) => localDate(new Date(r.at), deps.timezone) === today);
-    if (todays.length > 0) {
-      const count = (c: string) => todays.filter((r) => r.category === c).length;
-      const lines = [
-        `**Mail review, ${today}**`,
-        `${todays.length} emails reviewed on the home network: ${count('package')} packages, ${count('bill')} bills, ${count('action')} need action, ${count('school')} school, ${count('info')} info, ${count('ignore')} ignored.`,
-      ];
-      const schools = todays.filter((r) => r.category === 'school');
-      if (schools.length)
-        lines.push('', '**School**', ...schools.slice(0, 15).map((r) => `- ${r.summary} — ${r.school ?? ''}`));
-      const bills = todays.filter((r) => r.category === 'bill');
-      if (bills.length)
-        lines.push('', '**Bills**', ...bills.slice(0, 15).map((r) => `- ${r.summary} — ${r.bill ?? ''}`));
-      const actions = todays.filter((r) => r.category === 'action');
-      if (actions.length) lines.push('', '**Needs action**', ...actions.slice(0, 20).map((r) => `- ${r.action}`));
-      lines.push('', '_Mark this Useful or Not useful; tell bono "trial: wrong about …" to note a mistake._');
-      digest = lines.join('\n');
-    }
+    if (todays.length > 0) digest = digestCard(todays, today);
     state.digestSentFor = today;
   }
 
   // Batch times: everything held goes out as one card (with the daily summary when it is due too).
-  let batch: { text: string; items: object[] } | null = null;
+  let batch: ReturnType<typeof batchCard> | null = null;
   const slot = currentBatch(hour, batchHours);
   if (slot !== null && state.batchSentFor !== `${today}@${slot}`) {
-    if (held.length) batch = batchCard(held);
+    // With the summary riding along, even one suggestion goes in the batch card: one message, not two.
+    if (held.length) batch = batchCard(held, today, slot, held.length > 1 || !!digest);
     held.length = 0;
     state.batchSentFor = `${today}@${slot}`;
   }
   if (batch || digest) {
-    const text = [batch?.text, digest].filter(Boolean).join('\n\n');
-    if (!opts.dryRun)
-      await deps.notify(
-        text.length > 1950 ? `${text.slice(0, 1940)}\n…` : text,
-        batch?.items.length ? batch.items : undefined,
-      );
+    const text = [batch?.text, digest?.text].filter(Boolean).join('\n\n');
+    const weekday = new Date(`${today}T12:00:00Z`).toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+    const digestOnly = digest && { kind: 'summary', subtitle: `Mail review · ${weekday}`, ...digest, text: undefined };
+    let card: object | undefined;
+    if (batch && digest)
+      card = {
+        ...batch.card,
+        blocks: [
+          ...(batch.card.blocks as object[]),
+          { type: 'text', text: `**Today's mail** · ${digest.summary}` },
+          ...digest.blocks,
+        ],
+      };
+    else card = batch ? batch.card : (digestOnly ?? undefined);
+    if (!opts.dryRun) {
+      const clip = (t: string) => (t.length > 1950 ? `${t.slice(0, 1940)}\n…` : t);
+      await deps.notify(clip(text), batch?.items.length ? batch.items : undefined, card);
+    }
   }
   state.held = held;
 
@@ -1255,12 +1436,13 @@ async function runProfile(
       return out;
     },
     ...(onSchool && school.family_group ? { school: onSchool } : {}),
-    async notify(text, items) {
+    async notify(text, items, card) {
       if (!handle) return;
       await promisify(execFile)(
         path.join(root, 'bin', 'ncl'),
         [
           ...(items ? ['--items', JSON.stringify(items)] : []),
+          ...(card ? ['--card', JSON.stringify(card)] : []),
           'app',
           'notify',
           '--user',
@@ -1271,7 +1453,7 @@ async function runProfile(
           'Mail review',
           '--category',
           // Bill suggestions and the daily digest are rateable (Useful / Not useful in the app).
-          /^\*\*(New bill|To do from email|From email|Mail review)/.test(text) ? 'suggestion' : 'notice',
+          /^\*\*(New bill|To do from email|From email|Mail review|School)/.test(text) ? 'suggestion' : 'notice',
         ],
         { timeout: 30_000 },
       );
