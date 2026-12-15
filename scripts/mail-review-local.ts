@@ -15,7 +15,8 @@
  *
  * Bill and to-do suggestions due today, tomorrow or overdue are sent right away; the rest are held
  * and sent as one card at BATCH_HOURS (7, 9, 14, 17, 21 local). The daily summary rides along with
- * the 21:00 batch.
+ * the 21:00 batch. School mail follows the same rule before it is handed to the family agent
+ * (data/mail-review/school-held.json).
  *
  *   pnpm exec tsx scripts/mail-review-local.ts            # one run (timer: every 15 min)
  *   pnpm exec tsx scripts/mail-review-local.ts --dry-run  # classify, post nothing, keep no state
@@ -553,6 +554,60 @@ export interface SchoolItem {
   starred?: boolean;
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Dates the regex found in an email ("Fri, Dec 19", "Dec 19, 2026", "12/19/26") as YYYY-MM-DD. */
+export function isoDates(found: string[], today: string): string[] {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  // No year given: a month well before this one means next year (December mail about January).
+  const guess = (m: number) => (m < month - 6 ? year + 1 : year);
+  const out: string[] = [];
+  for (const d of found) {
+    const named = d.match(/([A-Za-z]{3})[a-z]* (\d{1,2}),?(?: (\d{4}))?$/);
+    const slash = d.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (named && MONTHS.includes(named[1].toLowerCase())) {
+      const m = MONTHS.indexOf(named[1].toLowerCase()) + 1;
+      out.push(`${named[3] ?? guess(m)}-${pad(m)}-${pad(Number(named[2]))}`);
+    } else if (slash) {
+      const y = slash[3].length === 2 ? 2000 + Number(slash[3]) : Number(slash[3]);
+      out.push(`${y}-${pad(Number(slash[1]))}-${pad(Number(slash[2]))}`);
+    }
+  }
+  return out;
+}
+
+/** School mail is urgent when it is due by tomorrow, or mentions today or tomorrow. */
+export function schoolUrgent(i: Pick<SchoolItem, 'due_date' | 'dates'>, today: string): boolean {
+  if (isUrgent(i.due_date, today)) return true;
+  return isoDates(i.dates, today).some((d) => d >= today && isUrgent(d, today));
+}
+
+export interface SchoolQueue {
+  held: (SchoolItem & { mailbox: string })[];
+  batchSentFor?: string;
+}
+
+/**
+ * Which school mails go to the family agent now: urgent ones at once, the rest held for the next
+ * batch time, when everything held goes over together.
+ */
+export function planSchool(
+  items: (SchoolItem & { mailbox: string })[],
+  queue: SchoolQueue,
+  today: string,
+  hour: number,
+  hours = BATCH_HOURS,
+): { now: (SchoolItem & { mailbox: string })[]; queue: SchoolQueue } {
+  const now = items.filter((i) => hours.length === 0 || schoolUrgent(i, today));
+  const held = [...queue.held, ...items.filter((i) => !now.includes(i))];
+  const slot = currentBatch(hour, hours);
+  if (slot !== null && queue.batchSentFor !== `${today}@${slot}`)
+    return { now: [...now, ...held], queue: { held: [], batchSentFor: `${today}@${slot}` } };
+  return { now, queue: { held, batchSentFor: queue.batchSentFor } };
+}
+
 /** True when the From header (name or address) contains one of the watched sender strings. */
 export function isSchoolSender(from: string, address: string | undefined, senders: string[]): boolean {
   const hay = `${from} ${address ?? ''}`.toLowerCase();
@@ -631,7 +686,7 @@ export async function runOnce(
   // Due today/tomorrow (or overdue) goes out now; the rest waits for the next batch time.
   const deliver = async (s: { text: string; items: object[] }, due: string | undefined, line: string) => {
     if (batchHours.length === 0 || isUrgent(due, today)) {
-      if (!opts.dryRun) await deps.notify(s.text, s.items);
+      if (!opts.dryRun) await deps.notify(s.text, s.items.length ? s.items : undefined);
       return 'sent';
     }
     held.push({ text: s.text, items: s.items, line, at: now.toISOString() });
@@ -713,8 +768,12 @@ export async function runOnce(
           ...(review.action ? [`To do: ${review.action}${review.due_date ? ` (by ${review.due_date})` : ''}`] : []),
           `From ${mail.from}`,
         ].join('\n');
-        if (!opts.dryRun) await deps.notify(text);
-        rec.school = 'posted';
+        const how = await deliver(
+          { text, items: [] },
+          schoolUrgent(item, today) ? today : review.due_date,
+          `School: ${cleanLine(mail.subject || review.summary, 100)}`,
+        );
+        rec.school = how === 'held' ? 'posted (batched)' : 'posted';
       }
     } else if (review.category === 'package' && isFoodDelivery(mail.from, mail.address, mail.subject)) {
       rec.category = 'ignore';
@@ -1018,7 +1077,18 @@ async function main(): Promise<void> {
       console.error(`mail-review: ${profile.handle}:`, (e as Error).message);
     }
   }
-  if (schoolItems.length) await handOverSchool(root, school, schoolItems);
+  // School mail due today/tomorrow goes to the family agent now; the rest waits for a batch time.
+  const tz = env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const nowDate = new Date();
+  const queueFile = path.join(root, 'school-held.json');
+  const plan = planSchool(
+    schoolItems,
+    readJson<SchoolQueue>(queueFile, { held: [] }),
+    localDate(nowDate, tz),
+    Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(nowDate)),
+  );
+  if (plan.now.length) await handOverSchool(root, school, plan.now);
+  writeJson(queueFile, plan.queue);
   if (failed === profiles.length) process.exit(1);
 }
 

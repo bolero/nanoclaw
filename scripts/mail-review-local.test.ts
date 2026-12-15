@@ -11,6 +11,9 @@ import {
   runOnce,
   actionSuggestion,
   currentBatch,
+  isoDates,
+  planSchool,
+  schoolUrgent,
   isUrgent,
   type State,
   suggestionText,
@@ -434,6 +437,43 @@ describe('addOllamaStats', () => {
 });
 
 describe('mail-review-local school mail', () => {
+  it('hands urgent school mail over now and holds the rest for the batch time', () => {
+    const mk = (id: string, extra: object) => ({
+      messageId: id,
+      from: 'School',
+      address: `${id}@school.org`,
+      subject: id,
+      summary: id,
+      dates: [] as string[],
+      mailbox: 'alex',
+      ...extra,
+    });
+    const today = '2026-12-15';
+    expect(isoDates(['Tue, Dec 16', 'Jan 5, 2027', '12/15/26', 'Jan 9'], today)).toEqual([
+      '2026-12-16',
+      '2027-01-05',
+      '2026-12-15',
+      '2027-01-09',
+    ]);
+    expect(schoolUrgent({ dates: ['Wed, Dec 16'] }, today)).toBe(true);
+    expect(schoolUrgent({ dates: ['Dec 1, 2026'] }, today)).toBe(false); // past mention, not a deadline
+    expect(schoolUrgent({ due_date: '2026-12-14', dates: [] }, today)).toBe(true); // overdue
+    expect(schoolUrgent({ due_date: '2026-12-20', dates: ['Fri, Dec 19'] }, today)).toBe(false);
+
+    const urgent = mk('a', { dates: ['Wed, Dec 16'] });
+    const later = mk('b', { due_date: '2026-12-20' });
+    // 11:00, the 9:00 batch already went out.
+    let p = planSchool([urgent, later], { held: [], batchSentFor: `${today}@9` }, today, 11);
+    expect(p.now).toEqual([urgent]);
+    expect(p.queue.held).toEqual([later]);
+    p = planSchool([], p.queue, today, 13);
+    expect(p.now).toEqual([]);
+    p = planSchool([], p.queue, today, 14);
+    expect(p.now).toEqual([later]);
+    expect(p.queue).toEqual({ held: [], batchSentFor: `${today}@14` });
+    expect(planSchool([later], { held: [] }, today, 10, []).now).toEqual([later]);
+  });
+
   const senders = ['schoolstatus.com', 'noreply@jackrabbittech.com', 'happyfishswimschool@ses.iclasspro.com'];
 
   function setup(reviews: Record<string, string>, from: Record<string, [string, string]>, starred: string[] = []) {
@@ -508,8 +548,10 @@ describe('mail-review-local school mail', () => {
     );
     delete solo.d.school;
     await runOnce(solo.d, { since: 0, done: {} }, [], { maxPerRun: 10, digestHour: 10, schoolSenders: senders });
+    // Not due soon: held for the 9:00 batch, which goes out in the same run with the summary.
+    expect(solo.notes).toHaveLength(1);
     expect(solo.notes[0]).toMatch(/^\*\*School: m3\*\*\nRecital Dec 5/);
-    expect(solo.notes[1]).toMatch(/\*\*School\*\*\n- Recital Dec 5 — posted/);
+    expect(solo.notes[0]).toMatch(/\*\*School\*\*\n- Recital Dec 5 — posted \(batched\)/);
   });
 
   it('matches senders, builds the Gmail query, dedupes and marks email text as data', () => {
