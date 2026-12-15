@@ -40,7 +40,7 @@ export async function synthesize(
   voice: string | null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Buffer> {
-  const clean = text.trim();
+  const clean = spokenForm(text.trim());
   if (!clean) throw new SpeechError('empty text');
   if (clean.length > MAX_SPEECH_CHARS) throw new SpeechError('text too long');
   const v = voice && VOICE_RE.test(voice) ? voice : cfg.voice;
@@ -52,4 +52,64 @@ export async function synthesize(
   });
   if (!res.ok) throw new Error(`tts upstream ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
+}
+
+const MONTHS: Record<string, string> = {
+  Jan: 'January',
+  Feb: 'February',
+  Mar: 'March',
+  Apr: 'April',
+  Jun: 'June',
+  Jul: 'July',
+  Aug: 'August',
+  Sep: 'September',
+  Sept: 'September',
+  Oct: 'October',
+  Nov: 'November',
+  Dec: 'December',
+};
+const DAYS: Record<string, string> = {
+  Mon: 'Monday',
+  Tue: 'Tuesday',
+  Tues: 'Tuesday',
+  Wed: 'Wednesday',
+  Thu: 'Thursday',
+  Thur: 'Thursday',
+  Thurs: 'Thursday',
+  Fri: 'Friday',
+  Sat: 'Saturday',
+  Sun: 'Sunday',
+};
+const MONTH_NAMES = 'January|February|March|April|May|June|July|August|September|October|November|December';
+
+function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'}`;
+}
+
+/**
+ * Text as it should be heard: short month and day names in full, dates as ordinals
+ * ("December 14" → "December 14th"), am/pm spelled out, symbols as words. A safety net:
+ * voice-mode replies are asked to be written for speech already.
+ */
+export function spokenForm(text: string): string {
+  let t = text;
+  t = t.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b\.?(?=\s*\d)/g, (_, m: string) => MONTHS[m]!);
+  t = t.replace(
+    /\b(Mon|Tues|Tue|Wed|Thurs|Thur|Thu|Fri|Sat|Sun)\b\.?(?=[\s,]+(\d|[A-Z][a-z]+ \d|$))/g,
+    (_, d: string) => DAYS[d]!,
+  );
+  t = t.replace(
+    new RegExp(`\\b(${MONTH_NAMES}) (\\d{1,2})\\b(?![:\\d]|st|nd|rd|th)`, 'g'),
+    (_, m: string, d: string) => `${m} ${ordinal(Number(d))}`,
+  );
+  t = t.replace(/(\d)\s*(a\.m\.|a\.?m|AM)(?=[\s,.;)!?]|$)/g, '$1 A M');
+  t = t.replace(/(\d)\s*(p\.m\.|p\.?m|PM)(?=[\s,.;)!?]|$)/g, '$1 P M');
+  t = t.replace(/\s&\s/g, ' and ');
+  t = t.replace(/~\s?(?=\d)/g, 'about ');
+  t = t.replace(/\be\.g\.,?/g, 'for example');
+  t = t.replace(/\bi\.e\.,?/g, 'that is');
+  t = t.replace(/\bvs\.?(?=\s)/g, 'versus');
+  return t;
 }

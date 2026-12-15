@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelAdapter, ChannelSetup, InboundMessage } from './adapter.js';
 import { createAppAdapter } from './app.js';
 import { agentConversationId, parseConversationId, parseHandle } from './app/ids.js';
+import { VOICE_HINT } from './app/http.js';
 import { setAppStoreForTests } from './app/instance.js';
 import { AppStore } from './app/store.js';
 import { lookup } from '../cli/registry.js';
@@ -180,7 +181,7 @@ describe('app channel', () => {
     expect(res.status).toBe(200);
     expect(res.json.message.text).toBe('when is swim practice');
     const content = inbound.at(-1)!.message.content as Record<string, any>;
-    expect(content.text).toBe('[voice] when is swim practice');
+    expect(content.text).toBe(`[voice] when is swim practice\n\n${VOICE_HINT}`);
 
     // Without the flag the agent gets the plain text.
     await api(alex, 'POST', '/v1/conversations/app%3Aalex/messages', { text: 'typed', clientId: 'v2' });

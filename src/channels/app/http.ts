@@ -107,6 +107,12 @@ export interface AppApiDeps {
   } | null;
 }
 
+/** Rules for a voice-mode reply, sent with every [voice] message (see the app-formatting skill). */
+export const VOICE_HINT =
+  '(Voice mode: your reply is read aloud, maybe while driving. Answer in one to three short spoken sentences, ' +
+  'plain text, no Markdown, lists or headings. Say dates, times and numbers in words, e.g. "Monday, December ' +
+  'fourteenth", "five thirty in the evening". If there is more, give the top items and offer to send the rest to the app.)';
+
 export const MAX_BODY_BYTES = 30 * 1024 * 1024;
 const SSE_HEARTBEAT_MS = 25_000;
 const PAIR_FAILURE_WINDOW_MS = 10 * 60 * 1000;
@@ -298,8 +304,8 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
         const clientId =
           typeof body.clientId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.clientId) ? body.clientId : null;
         // Voice mode: the person hears the reply instead of reading it. The chat shows their words as said;
-        // the agent sees a [voice] tag (app-formatting skill: short, plain, speakable).
-        const agentText = body.voice === true && text.trim() ? `[voice] ${text}` : undefined;
+        // the agent sees a [voice] tag plus the rules inline (the app-formatting skill alone was skipped).
+        const agentText = body.voice === true && text.trim() ? `[voice] ${text}\n\n${VOICE_HINT}` : undefined;
         const message = await deps.sendInbound(device, conversationId, text, attachments, clientId, agentText);
         return json(res, 200, { message });
       }

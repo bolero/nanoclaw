@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readSpeechConfig, synthesize, SpeechError } from './speech.js';
+import { readSpeechConfig, spokenForm, synthesize, SpeechError } from './speech.js';
 
 const cfg = { baseUrl: 'http://tts:8880/v1', model: 'kokoro', voice: 'af_heart', timeoutMs: 1000 };
 
@@ -43,5 +43,17 @@ describe('speech', () => {
   it('throws when the server fails', async () => {
     const fake = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch;
     await expect(synthesize(cfg, 'Hi', null, fake)).rejects.toThrow('tts upstream 500');
+  });
+
+  it('writes text the way it is said', () => {
+    expect(spokenForm('Rest of today (Mon Dec 14)')).toBe('Rest of today (Monday December 14th)');
+    expect(spokenForm('Transfer points (Dec 12) & pay by Sept 3.')).toBe(
+      'Transfer points (December 12th) and pay by September 3rd.',
+    );
+    expect(spokenForm('Swim at 5:30 pm, back by 7pm.')).toBe('Swim at 5:30 P M, back by 7 P M.');
+    expect(spokenForm('Due Fri, December 1 at ~9am')).toBe('Due Friday, December 1st at about 9 A M');
+    expect(spokenForm('March 22 or May 3, e.g. a Sat')).toBe('March 22nd or May 3rd, for example a Sat');
+    expect(spokenForm('Dec 2026 budget; December 11, 2026')).toBe('December 2026 budget; December 11th, 2026');
+    expect(spokenForm('Mar the paint')).toBe('Mar the paint');
   });
 });
