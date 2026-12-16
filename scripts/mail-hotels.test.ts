@@ -5,6 +5,7 @@ import {
   type Booking,
   bookingKey,
   cancelDeadline,
+  cancelRule,
   deadlineText,
   findConfirmation,
   handleBooking,
@@ -99,6 +100,17 @@ describe('cancellation deadline', () => {
     expect(cancelDeadline({ ...b, cancel_policy: '7 days before check-in' }, '', HOME)).toBe(
       '2027-01-13T08:00:00.000Z',
     );
+  });
+  it('reads terse rate-code policies', () => {
+    // Hyatt style: a clock time on the day before arrival, hotel time.
+    const day = { ...b, check_in_time: '15:00', cancel_policy: '11:59PM HOTEL TIME 1 DAY BFR ARRV OR PAY 1 NIGHT FEE' };
+    expect(cancelDeadline(day, '', HOME)).toBe('2027-01-20T07:59:00.000Z');
+    expect(cancelRule(day.cancel_policy, false)).toEqual({ n: 1, unit: 'd', time: '23:59' });
+    const hrs = { ...b, check_in_time: '15:00', cancel_policy: '48H PRIOR OR 1NT FEE/ 1NT DEPOSIT AT BOOKING' };
+    expect(cancelDeadline(hrs, '', 'America/Denver')).toBe('2027-01-18T22:00:00.000Z');
+    expect(cancelRule('Cancel by 6 pm the day before arrival', true)).toEqual({ n: 1, unit: 'd', time: '18:00' });
+    // In the body (not the policy line) the arrival word is required.
+    expect(cancelRule('Payment is taken 48 hours prior.', true)).toBeUndefined();
   });
   it('has none for non-refundable bookings', () => {
     expect(cancelDeadline({ ...b, cancel_policy: 'Non-refundable rate' }, '48 hours before check-in', HOME)).toBe(

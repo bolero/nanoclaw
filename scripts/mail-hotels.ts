@@ -172,18 +172,44 @@ export function cancelDeadline(
     const zone = validZone(b.cancel_zone) ?? hotelTz;
     return zonedToUtc(b.cancel_by, validTime(b.cancel_time) ?? '00:00', zone).toISOString();
   }
-  const rel = all.match(
-    /(\d{1,3})\s*(hours?|hrs?|days?)\s*(?:\(\d+\s*\w+\)\s*)?(?:before|prior to|in advance of)\s*(?:your\s*|the\s*)?(?:scheduled\s*)?(?:check[- ]?in|arrival)/i,
-  );
-  if (rel) {
-    const n = Number(rel[1]);
-    const hours = /^d/i.test(rel[2]) ? n * 24 : n;
-    if (hours >= 0 && hours <= 60 * 24) {
-      const checkIn = zonedToUtc(b.check_in, validTime(b.check_in_time) ?? '00:00', hotelTz);
-      return new Date(checkIn.getTime() - hours * 3600_000).toISOString();
+  // A rule relative to arrival. The policy line may be terse ("48H PRIOR", "11:59PM HOTEL TIME 1 DAY BFR
+  // ARRV"), so there the arrival word is optional; in the rest of the email it is required.
+  const rule = cancelRule(b.cancel_policy ?? '', false) ?? cancelRule(text, true);
+  if (rule) {
+    if (rule.unit === 'd' && rule.time) {
+      // "by 11:59 pm one day before arrival": a clock time on a hotel date.
+      return zonedToUtc(addDays(b.check_in, -rule.n), rule.time, hotelTz).toISOString();
     }
+    const hours = rule.unit === 'd' ? rule.n * 24 : rule.n;
+    const checkIn = zonedToUtc(b.check_in, validTime(b.check_in_time) ?? '00:00', hotelTz);
+    return new Date(checkIn.getTime() - hours * 3600_000).toISOString();
   }
   return undefined;
+}
+
+const ARRIVAL = String.raw`(?:your\s+|the\s+|scheduled\s+)*(?:check[- ]?in|arrival|arrv?\b|arr\b)`;
+const BEFORE = String.raw`(?:before|prior(?:\s+to)?|bfr|b4|in advance of)`;
+
+/** "N hours/days before arrival" (or "the day before arrival"), with a clock time if one is stated. */
+export function cancelRule(s: string, needArrival: boolean): { n: number; unit: 'h' | 'd'; time?: string } | undefined {
+  const arrival = needArrival ? `\\s*${ARRIVAL}` : `(?:\\s*${ARRIVAL})?`;
+  const m =
+    new RegExp(String.raw`(\d{1,3})\s*(h|hrs?|hours?|d|days?)\b\s*(?:\(\d+\s*\w+\)\s*)?${BEFORE}` + arrival, 'i').exec(
+      s,
+    ) ?? new RegExp(String.raw`\b(the|one)\s+(day)\s+${BEFORE}` + arrival, 'i').exec(s);
+  if (!m) return undefined;
+  const n = /^\d/.test(m[1]) ? Number(m[1]) : 1;
+  const unit = /^d/i.test(m[2]) ? 'd' : 'h';
+  if (n < 0 || (unit === 'h' ? n : n * 24) > 60 * 24) return undefined;
+  // A clock time in the same stretch of text ("11:59PM HOTEL TIME 1 DAY BFR ARRV", "until 6 pm the day before").
+  const near = s.slice(Math.max(0, m.index - 40), m.index + m[0].length + 25);
+  const t = /\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b/i.exec(near);
+  let time: string | undefined;
+  if (t && Number(t[1]) >= 1 && Number(t[1]) <= 12) {
+    const h = (Number(t[1]) % 12) + (/p/i.test(t[3]) ? 12 : 0);
+    time = `${String(h).padStart(2, '0')}:${t[2] ?? '00'}`;
+  }
+  return { n, unit, time };
 }
 
 /** "11:59 pm" from "23:59". */
@@ -229,7 +255,9 @@ export interface Plan {
 
 /** Hotel zone: the booking's own when known, else home (with a note). */
 const zoneOf = (b: Booking, homeTz: string) => validZone(b.time_zone) ?? homeTz;
-const exactOf = (b: Booking) => !!(b.cancel_by ? validTime(b.cancel_time) : validTime(b.check_in_time));
+// A date deadline is exact with its time; a rule is exact with the rule's own clock time or the check-in time.
+const exactOf = (b: Booking) =>
+  !!(b.cancel_by ? validTime(b.cancel_time) : validTime(b.cancel_time) || validTime(b.check_in_time));
 
 /** What to add for one booking. Anything already past is skipped. */
 export function planBooking(b: Booking, now: Date, homeTz: string, mailbox: string): Plan {
@@ -276,7 +304,7 @@ export function planBooking(b: Booking, now: Date, homeTz: string, mailbox: stri
       title: `Free cancellation ends in 3 days: ${b.hotel}`,
       start: eventDay,
       end: addDays(eventDay, 1),
-      description: `Free cancellation until ${deadline}.\n${description}`,
+      description: description,
     };
   // RemCTL takes home-local "YYYY-MM-DD HH:MM" (the bridge Mac is in the home time zone).
   const dueDay = addDays(lastDay, -2);
@@ -284,7 +312,7 @@ export function planBooking(b: Booking, now: Date, homeTz: string, mailbox: stri
     plan.reminder = {
       title: `Cancel ${b.hotel}? Free cancellation ends ${shortDate(lastDay, today)}`,
       due: `${dueDay} 21:00`,
-      notes: `Free cancellation until ${deadline}.\n${description}`,
+      notes: description,
     };
   if (!plan.cancelEvent && !plan.reminder) notes.unshift(`Free cancellation ends soon: ${deadline}.`);
   if (notes.length) plan.note = notes.join(' ');

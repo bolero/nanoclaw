@@ -33,6 +33,7 @@ import {
   type SchoolItem,
   schoolPrompt,
   schoolQuery,
+  cancellationText,
 } from './mail-review-local.js';
 import fs from 'fs';
 import os from 'os';
@@ -55,6 +56,29 @@ describe('mail-review-local preprocessing', () => {
     expect(out).toContain('Amount due: $123.45');
     expect(out).toContain('[link]');
     expect(out).not.toMatch(/Unsubscribe|quoted|Signature/);
+  });
+
+  it('drops decoration and keeps late cancellation wording', () => {
+    const rule = '-'.repeat(60);
+    const text = [
+      'Your stay is confirmed',
+      rule,
+      '( https://example.com/' + 'x'.repeat(80) + ' )',
+      '(',
+      'Confirmation #',
+      rule,
+      '12345',
+      ...Array.from({ length: 80 }, (_, i) => `Filler line ${i} about points and offers at the hotel`),
+      'CANCEL BOOKING ( [link] )',
+      'CANCELLATION POLICY',
+      '11:59PM HOTEL TIME 1 DAY BFR ARRV OR PAY 1 NIGHT FEE',
+    ].join('\n');
+    const out = preprocess(text, Infinity);
+    expect(out).not.toContain('-----');
+    expect(out).not.toMatch(/^\($/m);
+    expect(out).toContain('Confirmation #\n12345');
+    const tail = cancellationText(out.slice(3000));
+    expect(tail).toBe('CANCELLATION POLICY / 11:59PM HOTEL TIME 1 DAY BFR ARRV OR PAY 1 NIGHT FEE');
   });
 
   it('finds amounts, tracking numbers and dates', () => {
