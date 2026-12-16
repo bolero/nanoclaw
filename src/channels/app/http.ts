@@ -493,6 +493,75 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       return;
     }
 
+    if (route[0] === 'member-avatars') {
+      const validSlug = (raw: string): string => {
+        const slug = decodeURIComponent(raw).toLowerCase();
+        if (!/^[a-z0-9_-]{1,32}$/.test(slug)) throw new HttpError(400, 'invalid member avatar slug');
+        return slug;
+      };
+
+      if (method === 'GET' && route.length === 1) {
+        const avatars: Record<string, { updatedAt: string; url: string }> = {};
+        if (fs.existsSync(deps.store.memberAvatarsDir)) {
+          for (const entry of fs.readdirSync(deps.store.memberAvatarsDir)) {
+            if (!entry.endsWith('.jpg')) continue;
+            const slug = entry.slice(0, -4);
+            if (!/^[a-z0-9_-]{1,32}$/.test(slug)) continue;
+            const stat = fs.statSync(path.join(deps.store.memberAvatarsDir, entry));
+            const ms = Math.floor(stat.mtimeMs);
+            avatars[slug] = {
+              updatedAt: new Date(ms).toISOString(),
+              url: `/v1/member-avatars/${slug}?v=${ms}`,
+            };
+          }
+        }
+        return json(res, 200, { avatars });
+      }
+
+      if (route.length === 2) {
+        const slug = validSlug(route[1]!);
+        const file = path.join(deps.store.memberAvatarsDir, `${slug}.jpg`);
+
+        if (method === 'GET') {
+          if (!fs.existsSync(file)) throw new HttpError(404, 'no avatar');
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=300' });
+          fs.createReadStream(file).pipe(res);
+          return;
+        }
+
+        if (method === 'PUT') {
+          const body = await readJson(req);
+          if (typeof body.data !== 'string' || !body.data) {
+            throw new HttpError(400, 'missing image data');
+          }
+          const buf = Buffer.from(body.data, 'base64');
+          if (buf.length === 0 || buf.length > 2 * 1024 * 1024) {
+            throw new HttpError(413, 'avatar image too large');
+          }
+          const isJpeg = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xd8;
+          const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+          if (!isJpeg && !isPng) {
+            throw new HttpError(400, 'avatar must be jpeg or png');
+          }
+          const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+          fs.writeFileSync(tmp, buf, { mode: 0o600 });
+          fs.renameSync(tmp, file);
+          const stat = fs.statSync(file);
+          const ms = Math.floor(stat.mtimeMs);
+          return json(res, 200, {
+            ok: true,
+            updatedAt: new Date(ms).toISOString(),
+            url: `/v1/member-avatars/${slug}?v=${ms}`,
+          });
+        }
+
+        if (method === 'DELETE') {
+          fs.rmSync(file, { force: true });
+          return json(res, 200, { ok: true });
+        }
+      }
+    }
+
     if (method === 'PUT' && route[0] === 'devices' && route[1] === 'me' && route[2] === 'push' && route.length === 3) {
       const body = await readJson(req);
       const token =
