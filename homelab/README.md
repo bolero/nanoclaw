@@ -124,7 +124,9 @@ Give the mount only to a test group, never the group that reads outside messages
   (check-in through check-out, confirmation number, address) and a "free cancellation ends in 3 days" event to a write
   calendar, plus a 9 pm reminder two days before the last free-cancellation day; one Home card with Undo
   (`hotel:<key>`, applied by the host: `--undo-only` run). A changed booking replaces them, a cancellation removes them;
-  the same booking in two inboxes is added once (`data/mail-review/hotels.json`). Config: `"hotels": {"calendar",
+  the same booking in two inboxes is added once (`data/mail-review/hotels.json`). Time zones: stay dates are the
+  hotel's; the deadline is a moment in the hotel's zone (from the model's IANA `time_zone`, or the zone the email
+  states it in; a missing time = start of that hotel day), and the event and 9 pm reminder use its date at home. Config: `"hotels": {"calendar",
   "reminders_url", "reminders_list", "bridge_key_file"}` in `mail-review.json`; key from
   `bridge-policy.ts add-script-key travel` (that list only).
 - **Local mail review** (`scripts/mail-review-local.ts`, timer every 15 min): classifies new mail with a local model
