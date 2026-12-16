@@ -269,7 +269,7 @@ export function planBooking(b: Booking, now: Date, homeTz: string, mailbox: stri
     b.address ? `Address: ${b.address}` : '',
     `Check-in ${shortDate(b.check_in, today)}${validTime(b.check_in_time) ? ` ${clock(b.check_in_time!)}` : ''} · check-out ${shortDate(b.check_out, today)}`,
     b.time_zone && validZone(b.time_zone) ? `Hotel time zone: ${b.time_zone}` : '',
-    deadline ? `Free cancellation until ${deadline}` : '',
+    deadline ? `Free cancellation ${new Date(b.cancel_at!) <= now ? 'ended' : 'until'} ${deadline}` : '',
     b.cancel_policy ? `Cancellation policy: ${b.cancel_policy}` : '',
     `Added by the mail review from ${mailbox}'s email.`,
   ].filter(Boolean);

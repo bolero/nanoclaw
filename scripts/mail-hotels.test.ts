@@ -158,6 +158,23 @@ describe('plan', () => {
     expect(late.note).toMatch(/ends soon/);
     const gone = planBooking({ ...booking, cancel_at: '2026-12-01T00:00:00.000Z' }, NOW, HOME, 'alex');
     expect(gone.note).toMatch(/ended/);
+    expect(gone.cancelEvent).toBeUndefined();
+    expect(gone.reminder).toBeUndefined();
+    expect(gone.stay.description).toMatch(/Free cancellation ended/);
+    // Booked late: "48 hours before check-in" for a stay that starts tomorrow is already past.
+    const lateBook = {
+      ...booking,
+      check_in: '2026-12-17',
+      check_out: '2026-12-18',
+      check_in_time: '15:00',
+      cancel_by: undefined,
+    };
+    lateBook.cancel_at = cancelDeadline({ ...lateBook, cancel_policy: '48 hours before check-in' }, '', HOME);
+    const lb = planBooking(lateBook, NOW, HOME, 'alex');
+    expect(lb.stay.start).toBe('2026-12-17');
+    expect(lb.cancelEvent).toBeUndefined();
+    expect(lb.reminder).toBeUndefined();
+    expect(lb.note).toMatch(/ended/);
     const none = planBooking({ ...booking, cancel_by: undefined, cancel_at: undefined }, NOW, HOME, 'alex');
     expect(none.note).toMatch(/No free-cancellation date/);
   });
@@ -168,6 +185,15 @@ describe('plan', () => {
 });
 
 describe('bookings ledger', () => {
+  it('adds only the stay when free cancellation has already ended', async () => {
+    const f = fakeDeps();
+    const ledger: Ledger = { bookings: {} };
+    const past = { ...booking, cancel_at: '2026-12-15T07:59:00.000Z' };
+    const mail = { messageId: 'm9', from: 'Hotel Del Mar', mailbox: 'alex' };
+    expect(await handleBooking(ledger, past, mail, f.deps, NOW, HOME, [])).toBe('added');
+    expect(f.events).toHaveLength(1);
+    expect(f.reminders).toHaveLength(0);
+  });
   it('adds once across mailboxes, replaces on a change, removes on cancellation', async () => {
     const f = fakeDeps();
     const ledger: Ledger = { bookings: {} };
