@@ -363,6 +363,7 @@ export class AppStore {
   readonly filesDir: string;
   readonly avatarsDir: string;
   readonly memberAvatarsDir: string;
+  readonly userPrefsDir: string;
   /** Private texts by message id. Memory only: the row holds a placeholder, so no file or backup has the text. */
   private readonly privateTexts = new Map<string, { text: string; expiresAt: number }>();
 
@@ -371,9 +372,11 @@ export class AppStore {
     this.filesDir = path.join(dir, 'files');
     this.avatarsDir = path.join(dir, 'avatars');
     this.memberAvatarsDir = path.join(dir, 'member-avatars');
+    this.userPrefsDir = path.join(dir, 'user-prefs');
     fs.mkdirSync(this.filesDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.avatarsDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.memberAvatarsDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.userPrefsDir, { recursive: true, mode: 0o700 });
     this.db = new Database(path.join(dir, 'app.db'));
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('busy_timeout = 5000');

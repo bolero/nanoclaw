@@ -562,6 +562,41 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       }
     }
 
+    if (route[0] === 'me' && route[1] === 'prefs' && route.length === 2) {
+      const safeHandle = handle.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+      const file = path.join(deps.store.userPrefsDir, `${safeHandle}.json`);
+      if (method === 'GET') {
+        if (!fs.existsSync(file)) return json(res, 200, { prefs: {}, updatedAt: null });
+        try {
+          const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+            prefs?: Record<string, unknown>;
+            updatedAt?: string;
+          };
+          return json(res, 200, {
+            prefs: parsed.prefs && typeof parsed.prefs === 'object' ? parsed.prefs : {},
+            updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+          });
+        } catch {
+          return json(res, 200, { prefs: {}, updatedAt: null });
+        }
+      }
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        if (!body.prefs || typeof body.prefs !== 'object' || Array.isArray(body.prefs)) {
+          throw new HttpError(400, 'prefs must be an object');
+        }
+        const updatedAt = new Date().toISOString();
+        const encoded = JSON.stringify({ prefs: body.prefs, updatedAt });
+        if (Buffer.byteLength(encoded, 'utf-8') > 64 * 1024) {
+          throw new HttpError(413, 'prefs too large');
+        }
+        const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, encoded, { mode: 0o600 });
+        fs.renameSync(tmp, file);
+        return json(res, 200, { ok: true, updatedAt });
+      }
+    }
+
     if (method === 'PUT' && route[0] === 'devices' && route[1] === 'me' && route[2] === 'push' && route.length === 3) {
       const body = await readJson(req);
       const token =
