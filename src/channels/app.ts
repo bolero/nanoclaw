@@ -21,6 +21,7 @@
  *
  * See src/channels/app/http.ts for the API, docs/app-channel.md for setup.
  */
+import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -565,6 +566,12 @@ export function createAppAdapter(
         if (line.state === 'suggested') store.setWatchLineState(line.id, action === 'add' ? 'active' : 'declined');
         label = action === 'add' ? 'Added to your watch guide' : 'Not this';
       }
+      // A hotel booking the mail review added (`hotel:<key>`): Undo is applied on the host, by the person's tap.
+      const hotelKey = item.id.startsWith('hotel:') ? item.id.slice('hotel:'.length) : null;
+      if (hotelKey && action === 'undo') {
+        queueHotelUndo(hotelKey, device.userHandle);
+        label = 'Removing from the calendar and Reminders';
+      }
       let updated = store.setItemState(message.id, item.id, state, label)!;
       // A suggestion leaves Home once every item on it has been acted on.
       if (updated.category === 'suggestion' && updated.items?.every((i) => i.state)) {
@@ -887,6 +894,24 @@ function isCategory(v: unknown): v is MessageCategory {
 }
 
 const ITEM_ID = /^[A-Za-z0-9:_.\-]{1,120}$/;
+
+/**
+ * Queue an Undo for a hotel booking the local mail review added (scripts/mail-hotels.ts) and run the review's
+ * undo-only pass now, so the events and reminder go within a minute rather than at the next 15-minute run.
+ */
+export function queueHotelUndo(key: string, userHandle: string, root = process.cwd()): void {
+  if (!/^[a-z0-9-]{1,100}$/.test(key)) return;
+  const dir = path.join(root, 'data', 'mail-review');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.appendFileSync(path.join(dir, 'hotel-undo.jsonl'), JSON.stringify({ key, user: userHandle }) + '\n', {
+    mode: 0o600,
+  });
+  const runner = path.join(root, 'homelab', 'run-mail-review-local.sh');
+  if (!fs.existsSync(runner)) return;
+  const child = spawn(runner, ['--undo-only'], { cwd: root, detached: true, stdio: 'ignore' });
+  child.on('error', (err) => log.warn('hotel undo run failed to start', { err: String(err) }));
+  child.unref();
+}
 
 /** Validate an agent-supplied item list: at most 12 items, known actions, bounded text. */
 export function validateItems(raw: unknown): ActionItem[] | null {

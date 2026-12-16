@@ -120,6 +120,13 @@ Give the mount only to a test group, never the group that reads outside messages
   and completed; one daily Home notice with Undo rows (`[item] undo links:<id>` → the agent re-opens the reminder).
   Config `~/.config/nanoclaw/reminders-links.json` (see `reminders-links.example.json`); bridge key from
   `bridge-policy.ts add-script-key links`; Karakeep API key per person in a 0600 file. `--dry-run` changes nothing.
+- **Hotel bookings** (`scripts/mail-hotels.ts`, part of the local mail review): a booking confirmation adds the stay
+  (check-in through check-out, confirmation number, address) and a "free cancellation ends in 3 days" event to a write
+  calendar, plus a 9 pm reminder two days before the last free-cancellation day; one Home card with Undo
+  (`hotel:<key>`, applied by the host: `--undo-only` run). A changed booking replaces them, a cancellation removes them;
+  the same booking in two inboxes is added once (`data/mail-review/hotels.json`). Config: `"hotels": {"calendar",
+  "reminders_url", "reminders_list", "bridge_key_file"}` in `mail-review.json`; key from
+  `bridge-policy.ts add-script-key travel` (that list only).
 - **Local mail review** (`scripts/mail-review-local.ts`, timer every 15 min): classifies new mail with a local model
   (Ollama), one mailbox at a time under a lock. Profiles in `~/.config/nanoclaw/mail-review.json` (one per person:
   handle, Gmail account, optional own task bridges); state in `data/mail-review/<handle>/`. Point

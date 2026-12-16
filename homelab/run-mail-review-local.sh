@@ -5,4 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p data/mail-review
-exec flock -n data/mail-review/.run.lock pnpm exec tsx scripts/mail-review-local.ts "$@"
+# An undo-only pass (an Undo tap in the app) waits for a running review instead of skipping.
+wait=-n
+[ "${1:-}" = "--undo-only" ] && wait="-w 300"
+exec flock $wait data/mail-review/.run.lock pnpm exec tsx scripts/mail-review-local.ts "$@"
