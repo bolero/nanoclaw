@@ -11,11 +11,11 @@
   },
   {
     "name": "@openai/codex",
-    "version": "0.169.0"
+    "version": "0.179.0"
   },
   {
     "name": "opencode-ai",
-    "version": "1.18.25",
+    "version": "1.19.6",
     "onlyBuilt": true
   }
 ]
