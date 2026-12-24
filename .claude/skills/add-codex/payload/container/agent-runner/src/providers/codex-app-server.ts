@@ -494,6 +494,9 @@ export function buildCodexConfigPlan(
 // the rest of NanoClaw's tools, so a turn without it is a turn that cannot act.
 const NANOCLAW_MCP_SERVER = 'nanoclaw';
 
+/** Compact a Codex thread once its context passes this many tokens. */
+export const CODEX_AUTO_COMPACT_TOKEN_LIMIT = 100_000;
+
 export function renderCodexConfigToml(plan: CodexConfigPlan): string {
   // Instance-level defaults the app-server reads on startup; threads/turns inherit them.
   const lines: string[] = [
@@ -505,6 +508,9 @@ export function renderCodexConfigToml(plan: CodexConfigPlan): string {
     // spawns a fresh app-server, so every server starts cold. 0 restores the
     // wait-until-ready behaviour, bounded by each server's startup timeout.
     'mcp_optional_startup_grace_ms = 0',
+    // Codex otherwise compacts only near the model's window (about 450k tokens
+    // on a 475k one), so a long-lived chat resends all of that on every request.
+    `model_auto_compact_token_limit = ${CODEX_AUTO_COMPACT_TOKEN_LIMIT}`,
   ];
   if (plan.inference.model) lines.push(`model = ${tomlBasicString(plan.inference.model)}`);
   if (plan.inference.effort) lines.push(`model_reasoning_effort = ${tomlBasicString(plan.inference.effort)}`);
