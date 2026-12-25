@@ -3,5 +3,8 @@ Description=Index and prune old closed NanoClaw session directories
 
 [Service]
 Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/nanoclaw
 ExecStart=%h/nanoclaw/bin/ncl sessions prune --days 14
+StandardOutput=append:%h/nanoclaw/logs/session-prune.log
+StandardError=append:%h/nanoclaw/logs/session-prune.log

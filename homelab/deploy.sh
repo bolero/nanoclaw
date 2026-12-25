@@ -53,17 +53,23 @@ bash setup/lib/restart.sh
 # Optional local health check when APP_CHANNEL_PORT is configured
 PORT=""
 if [[ -f .env ]]; then
-  PORT="$(grep -E '^APP_CHANNEL_PORT=' .env | tail -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")"
+  PORT="$(grep -E '^APP_CHANNEL_PORT=' .env | tail -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
 fi
 if [[ -n "$PORT" ]] && command -v curl >/dev/null 2>&1; then
   echo "[deploy] Checking http://127.0.0.1:${PORT}/v1/health ..."
+  HEALTH_OK=false
   for _ in 1 2 3 4 5; do
     if curl -fsS "http://127.0.0.1:${PORT}/v1/health" >/dev/null 2>&1; then
       echo "[deploy] Health check OK."
+      HEALTH_OK=true
       break
     fi
     sleep 1
   done
+  if [[ "$HEALTH_OK" != "true" ]]; then
+    echo "[deploy] ERROR: Health check failed on port ${PORT}. Rollback with: git reset --hard ${PREV_SHA} && bash homelab/deploy.sh --no-pull" >&2
+    exit 1
+  fi
 fi
 
 echo "[deploy] Done (${PREV_SHA} -> ${NEW_SHA})."
