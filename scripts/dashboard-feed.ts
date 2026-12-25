@@ -62,6 +62,19 @@ export interface DashEvent {
   url?: string;
   /** Multi-day all-day event shown once: the last day, e.g. "until Fri 27 Nov". */
   until?: string;
+  /** The entries behind an event found more than once (other calendars, a changed stay); absent when there is one. */
+  sources?: EventSource[];
+  /** The merged entries end at different times; the latest end is the one shown. */
+  endsDiffer?: boolean;
+}
+
+export interface EventSource {
+  title: string;
+  start: string;
+  end: string;
+  /** Calendar name for display. */
+  label: string;
+  until?: string;
 }
 
 export interface DashDay {
@@ -391,9 +404,68 @@ export function timeRange(startIso: string, endIso: string, tz: string): string 
   return `${a.t}${a.ampm === b.ampm ? '' : a.ampm}–${b.t}${b.ampm}`;
 }
 
+/** What an event is about: no leading emoji, "Stay at"-style booking prefix, case or punctuation. */
+export function eventSubject(title: string): string {
+  const words = title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
+    .trim();
+  return words.replace(/^(stay at|hotel stay at|reservation at|flight to) /, '') || title.trim().toLowerCase();
+}
+
+/**
+ * Show an event once when several entries mean the same thing: same subject, and either the same start time
+ * or, for all-day events, overlapping dates (a booking mail and an assistant both add a hotel stay; a changed
+ * stay leaves its old dates behind). The merged event keeps the plainest title and spans every entry.
+ */
+export function mergeDuplicates(events: DashEvent[]): DashEvent[] {
+  const out: Array<{ subject: string; shown: DashEvent; entries: DashEvent[] }> = [];
+  const byStart = (a: DashEvent, b: DashEvent) => Date.parse(a.start) - Date.parse(b.start);
+  for (const e of [...events].sort(byStart)) {
+    const subject = eventSubject(e.title);
+    const same = out.find(
+      (o) =>
+        o.subject === subject &&
+        o.shown.allDay === e.allDay &&
+        (e.allDay ? e.start < o.shown.end : Date.parse(e.start) === Date.parse(o.shown.start)),
+    );
+    if (!same) {
+      out.push({ subject, shown: e, entries: [e] });
+      continue;
+    }
+    const { shown } = same;
+    same.entries.push(e);
+    const plainest = e.title.length < shown.title.length ? e : shown;
+    const location = [shown.location, e.location].sort((a, b) => (b?.length ?? 0) - (a?.length ?? 0))[0];
+    same.shown = {
+      ...plainest,
+      ...(location ? { location } : {}),
+      start: shown.start,
+      end: Date.parse(e.end) > Date.parse(shown.end) ? e.end : shown.end,
+    };
+  }
+  return out.map(({ shown, entries }) => {
+    const distinct = new Map(entries.map((e) => [`${e.calendar}|${e.title}|${e.start}|${e.end}`, e]));
+    if (distinct.size < 2) return shown;
+    const list = [...distinct.values()];
+    return {
+      ...shown,
+      sources: list.map((e) => ({
+        title: e.title,
+        start: e.start,
+        end: e.end,
+        label: e.label ?? e.calendar,
+        ...(e.allDay && addDays(e.end, -1) > e.start ? { until: `until ${dayLabel(addDays(e.end, -1))}` } : {}),
+      })),
+      ...(new Set(list.map((e) => Date.parse(e.end))).size > 1 ? { endsDiffer: true } : {}),
+    };
+  });
+}
+
 /**
  * Group events into Today / Tomorrow / weekday buckets for the next 7 days. Multi-day all-day events
- * show once (on the first day in range) with `until`; identical events from two calendars show once;
+ * show once (on the first day in range) with `until`; the same event from two calendars shows once (mergeDuplicates);
  * work blocks (busy.titles) become one `busy` line per day instead of events.
  */
 export function bucketEvents(
@@ -419,7 +491,7 @@ export function bucketEvents(
     days.push({ date, label, events: [] });
   }
   const busyBlocks = new Map<string, Array<{ start: string; end: string }>>();
-  const seen = new Set<string>();
+  const kept: DashEvent[] = [];
   for (const e of events) {
     const startDate = e.allDay ? e.start : localDate(new Date(e.start), tz);
     const original = (opts.originalTitle?.(e) ?? e.title).trim().toLowerCase();
@@ -430,9 +502,10 @@ export function bucketEvents(
       if (inWindow) busyBlocks.set(startDate, [...(busyBlocks.get(startDate) ?? []), { start: e.start, end: e.end }]);
       continue;
     }
-    const key = `${e.title.trim().toLowerCase()}|${e.start}|${e.end}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    kept.push(e);
+  }
+  for (const e of mergeDuplicates(kept)) {
+    const startDate = e.allDay ? e.start : localDate(new Date(e.start), tz);
     if (e.allDay) {
       // All-day events span [start, end): show on the first covered day in range, with the last day.
       const last = addDays(e.end, -1);

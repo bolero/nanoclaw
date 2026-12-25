@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
 import {
+  eventSubject,
   addDays,
   bucketEvents,
   cleanTitle,
@@ -125,6 +126,69 @@ describe('Today', () => {
     );
     expect(days[0]!.busy).toBe('Alex busy 7:30–9:15am, 4:00–5:30pm');
     expect(days[0]!.events.map((e) => e.title)).toEqual(['Ballet']);
+  });
+
+  describe('the same event in several calendars', () => {
+    const day = (title: string, start: string, end: string, calendar: string, extra = {}): DashEvent => ({
+      title,
+      start,
+      end,
+      allDay: true,
+      calendar,
+      ...extra,
+    });
+    const show = (events: DashEvent[]) =>
+      bucketEvents(events, '2026-12-24', 'America/Los_Angeles').flatMap((d) => d.events);
+
+    it('shows a hotel stay once, spans every entry and says the dates differ', () => {
+      const shown = show([
+        day('Stay at Grand Hyatt', '2026-12-20', '2026-12-28', 'personal', {
+          label: 'Alex',
+          location: '494 Road, City',
+        }),
+        day('Stay at Grand Hyatt', '2026-12-20', '2026-12-27', 'personal', { label: 'Alex' }),
+        day('🏨 Grand Hyatt', '2026-12-20', '2026-12-27', 'family', { label: 'Family', location: 'City' }),
+      ]);
+      expect(shown).toHaveLength(1);
+      expect(shown[0]).toMatchObject({
+        title: '🏨 Grand Hyatt',
+        location: '494 Road, City',
+        end: '2026-12-28',
+        until: 'until Sun 27 Dec',
+        endsDiffer: true,
+      });
+      expect(shown[0]!.sources!.map((s) => [s.label, s.until])).toEqual([
+        ['Alex', 'until Sun 27 Dec'],
+        ['Alex', 'until Sat 26 Dec'],
+        ['Family', 'until Sat 26 Dec'],
+      ]);
+    });
+
+    it('keeps separate stays, times and subjects apart', () => {
+      const timed = (title: string, start: string, end: string): DashEvent => ({
+        ...day(title, start, end, 'family'),
+        allDay: false,
+      });
+      const shown = show([
+        day('Grand Hyatt', '2026-12-24', '2026-12-26', 'family'),
+        day('Grand Hyatt', '2026-12-26', '2026-12-28', 'family'),
+        timed('Ballet', '2026-12-28T18:00:00Z', '2026-12-28T19:00:00Z'),
+        timed('Ballet', '2026-12-28T20:00:00Z', '2026-12-28T21:00:00Z'),
+        timed('Ballet recital', '2026-12-28T18:00:00Z', '2026-12-28T19:00:00Z'),
+      ]);
+      expect(shown).toHaveLength(5);
+      expect(shown.every((e) => !e.sources && !e.endsDiffer)).toBe(true);
+    });
+
+    it('does not call an exact copy from the same calendar a second source', () => {
+      const e = day('Picnic', '2026-12-25', '2026-12-26', 'family');
+      expect(show([e, { ...e }])).toEqual([e]);
+    });
+
+    it('compares subjects, not decoration', () => {
+      expect(eventSubject('🏨 Le Méridien Phuket')).toBe(eventSubject('Stay at Le Méridien  Phuket'));
+      expect(eventSubject('🎂')).toBe('🎂');
+    });
   });
 
   it('cleans school-calendar title prefixes', () => {

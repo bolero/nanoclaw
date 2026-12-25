@@ -79,6 +79,7 @@ All routes are under `/v1`; everything except `health` and `pair` needs `Authori
 | `GET /sync?after=<rev>&limit=` | every message created or changed after `rev`, for the offline cache |
 | `POST /actions` `{messageId, value}` | answer a card (approval or agent question); 403 for an owner-only card from a device with no app topic |
 | `POST /items` `{messageId, itemId, action, arg?}` | press a per-item button (`done`, `snooze` with `1d`/`3d`/`1w`, `next`, `drop`, `stop`, `add`, `dismiss`); 409 if already handled |
+| `GET/POST /conversations/:id/handled` `{id, title?, handled?}` | dashboard items a member of a shared chat marked handled, for every member; `handled: false` undoes it; kept 180 days |
 | `POST /archive` `{messageId \| messageIds[], archived}` | archive a message from Home (or `archived: false` to bring it back); a suggestion is archived automatically once all its items are handled |
 | `POST /feedback` `{messageId, value}` | mark an agent message `useful`, `not_useful` or `clear`; recorded only, the agent is not woken |
 | `GET /events` | SSE: `message` (id = rev) and `typing` events; resumes from `Last-Event-ID` |
@@ -225,7 +226,9 @@ amber, blue, gray. Up to 4 actions; an action id defaults to its label as a slug
 Today boards are per person. A section is one of:
 
 - `{id, kind: "weather", title, weather: {label, temperature, code, text, high, low, unit}}`
-- `{id, kind: "events", title, days: [{date, label, events: [{title, start, end, allDay, calendar, location?}]}]}`
+- `{id, kind: "events", title, days: [{date, label, events: [{title, start, end, allDay, calendar, location?, sources?, endsDiffer?}]}]}`.
+  The same event found in several calendars is sent once, with `sources` (`{title, start, end, label, until?}` per entry);
+  `endsDiffer` means the entries disagree on the end and the latest one is shown
 - `{id, kind: "rows", title, summary?, rows: [{title, detail?, status?: ok|warn|bad|info, time?, id?, bridge?, url?}]}`
 
 In Today's `tasks`, only reminders carry `id` (the reminder's UUID) and `bridge` (`m4_remctl`). The app shows Complete on
