@@ -31,11 +31,16 @@ import { collectExtraOpsSections, loadOpsSources } from './ops-collectors.js';
 const execFileAsync = promisify(execFile);
 const CAL = 'https://www.googleapis.com/calendar/v3';
 
+/** relay-server's name for the bridge at `task_bridges.reminders_url` (the only one this feed reads). */
+const REMINDERS_BRIDGE = 'm4_remctl';
+
 export type RowStatus = 'ok' | 'warn' | 'bad' | 'info';
 
 export interface Row {
-  /** Stable key the app acts on (a shopping row's id is its Reminders list name). */
+  /** Stable key the app acts on (a shopping row's id is its Reminders list name, a due reminder's its UUID). */
   id?: string;
+  /** The Reminders bridge that holds the row's reminder; sent back with Complete. */
+  bridge?: typeof REMINDERS_BRIDGE;
   title: string;
   detail?: string;
   status?: RowStatus;
@@ -664,7 +669,12 @@ export async function collectTasks(
           status: d.status,
           time: due,
           ...(it.eventKitId && /^[A-Za-z0-9-]{8,64}$/.test(it.eventKitId)
-            ? { url: `x-apple-reminderkit://REMCDReminder/${it.eventKitId}` }
+            ? {
+                // The app offers Complete on any task row with an id, so only reminders get one (not OmniFocus).
+                id: it.eventKitId,
+                bridge: REMINDERS_BRIDGE,
+                url: `x-apple-reminderkit://REMCDReminder/${it.eventKitId}`,
+              }
             : {}),
           sort: due ?? '9',
         });

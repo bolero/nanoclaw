@@ -226,7 +226,10 @@ Today boards are per person. A section is one of:
 
 - `{id, kind: "weather", title, weather: {label, temperature, code, text, high, low, unit}}`
 - `{id, kind: "events", title, days: [{date, label, events: [{title, start, end, allDay, calendar, location?}]}]}`
-- `{id, kind: "rows", title, summary?, rows: [{title, detail?, status?: ok|warn|bad|info, time?}]}`
+- `{id, kind: "rows", title, summary?, rows: [{title, detail?, status?: ok|warn|bad|info, time?, id?, bridge?, url?}]}`
+
+In Today's `tasks`, only reminders carry `id` (the reminder's UUID) and `bridge` (`m4_remctl`). The app shows Complete on
+those rows and sends both to relay-server (`POST /v1/mutations`, `type: "done"`). OmniFocus rows have neither.
 
 Any section may carry `error` (a source failed; earlier data may be carried over). Section ids the app knows:
 Today `weather`, `events`, `tasks` (due and overdue), `packages`, `meals`, `drives` (activities and who drives;
