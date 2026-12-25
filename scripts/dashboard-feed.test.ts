@@ -249,7 +249,7 @@ describe('tasks', () => {
     if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
     expect(headers['mcp-session-id']).toBe('s1');
     const items = [
-      { eventKitId: 'r1', title: 'Milk', list: 'Family', dueDate: '2026-11-13' },
+      { eventKitId: '3F2A9C10-0000-4000-8000-000000000001', title: 'Milk', list: 'Family', dueDate: '2026-11-13' },
       { eventKitId: 'r2', title: 'Private thing', list: 'Personal', dueDate: '2026-11-13' },
     ];
     const res = {
@@ -284,6 +284,27 @@ describe('tasks', () => {
         { title: 'Call dentist', status: 'warn', detail: 'OmniFocus · today 18:00' },
       ],
     });
+  });
+
+  it('gives reminders the id and bridge Complete needs, and OmniFocus tasks neither', async () => {
+    const s = await collectTasks(
+      { omnifocus: true, reminders: 'all' },
+      names,
+      bridges,
+      'UTC',
+      new Date('2026-11-13T12:00:00Z'),
+      fetchFn,
+    );
+    const rows = new Map((s as { rows: Array<{ title: string }> }).rows.map((r) => [r.title, r]));
+    expect(rows.get('Milk')).toMatchObject({
+      id: '3F2A9C10-0000-4000-8000-000000000001',
+      bridge: 'm4_remctl',
+      url: 'x-apple-reminderkit://REMCDReminder/3F2A9C10-0000-4000-8000-000000000001',
+    });
+    for (const title of ['File taxes', 'Call dentist', 'Private thing' /* malformed id */]) {
+      expect(rows.get(title)).not.toHaveProperty('id');
+      expect(rows.get(title)).not.toHaveProperty('bridge');
+    }
   });
 
   it('shows every list for "all", and explains a missing key', async () => {
