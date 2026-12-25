@@ -19,6 +19,7 @@ import {
   servicesSection,
   gatusLive,
   collectScheduledTasks,
+  failureMatters,
   collectTasks,
   mcpCall,
   collectWeather,
@@ -471,7 +472,13 @@ describe('Ops', () => {
     ins.run('2026-11-13T10:30:00.000Z', 'backup-report', 'triggered', 'sent');
     db.close();
     const live = gatusLive([
-      { name: 'Forgejo', results: [{ success: false, timestamp: 'a' }, { success: true, timestamp: 'b' }] },
+      {
+        name: 'Forgejo',
+        results: [
+          { success: false, timestamp: 'a' },
+          { success: true, timestamp: 'b' },
+        ],
+      },
       { name: 'Time Machine', results: [{ success: false, timestamp: 'c' }] },
     ]);
     const s = collectAlerts(file, new Date('2026-11-13T12:00:00Z'), live);
@@ -510,6 +517,25 @@ describe('Ops', () => {
     const s = await collectScheduledTasks(ncl, 'UTC');
     expect(s).toMatchObject({ summary: '1 scheduled', rows: [{ title: 'argus · Nightly check', status: 'warn' }] });
     expect((s as { rows: Array<{ detail: string }> }).rows[0]!.detail).toContain('2 failed');
+  });
+});
+
+describe('failureMatters', () => {
+  const now = new Date('2026-12-25T12:00:00Z');
+  const t = (last_failed: string | null, last_run: string | null, failed_runs = 1) => ({
+    failed_runs,
+    last_failed,
+    last_run,
+  });
+  it('ignores an old failure once later runs succeeded', () => {
+    expect(failureMatters(t('2026-12-24T01:00:00Z', '2026-12-25T04:45:00Z'), now)).toBe(false);
+    expect(failureMatters(t(null, '2026-12-25T04:45:00Z', 0), now)).toBe(false);
+  });
+  it('keeps recent failures and failures nothing has succeeded since', () => {
+    expect(failureMatters(t('2026-12-25T01:00:00Z', '2026-12-25T04:45:00Z'), now)).toBe(true);
+    expect(failureMatters(t('2026-12-18T14:00:00Z', '2026-12-11T14:00:00Z'), now)).toBe(true);
+    expect(failureMatters(t('2026-12-18T14:00:00Z', null), now)).toBe(true);
+    expect(failureMatters(t(null, '2026-12-25T04:45:00Z'), now)).toBe(true);
   });
 });
 

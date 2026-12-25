@@ -81,6 +81,7 @@ export interface TaskStats {
   runs: number;
   lastRun: string | null;
   failedRuns: number;
+  lastFailed: string | null;
 }
 
 export interface RecurringMessage {

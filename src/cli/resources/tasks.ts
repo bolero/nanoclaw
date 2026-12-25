@@ -207,7 +207,7 @@ async function appendTaskLog(
 function seriesStats(
   mailbox: InboundMailbox,
   seriesKey: string,
-): { runs: number; lastRun: string | null; failedRuns: number } {
+): { runs: number; lastRun: string | null; failedRuns: number; lastFailed: string | null } {
   return mailbox.getTaskStats(seriesKey);
 }
 
@@ -226,6 +226,7 @@ function enrichListRow(db: InboundMailbox, base: ReturnType<typeof toOutput>) {
     schedule: base.recurrence ?? 'once',
     runs: stats.runs,
     failed_runs: stats.failedRuns,
+    last_failed: stats.lastFailed,
     last_run: stats.lastRun,
     next_run: base.process_after,
     log: `tasks/${seriesKey}.md`,
