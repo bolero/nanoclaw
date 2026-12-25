@@ -26,7 +26,7 @@ Standing role, persona, and behavioral instructions belong in `/workspace/agent/
 
 ## Conversation history
 
-The `conversations/` folder in your workspace holds searchable transcripts of past sessions with this group. Use it to recall prior context when a request references something that happened before. For structured long-lived data, prefer dedicated files (`customers.md`, `preferences.md`, etc.); split any file over ~500 lines into a folder with an index.
+The `conversations/` folder in your workspace holds searchable transcripts of past sessions with this group. For fast full-text search across earlier conversations and task runs in this chat (including archived sessions), run `ncl sessions search --query "<1-3 distinctive keywords>" --limit 10` (terms are ANDed by default; retry with `OR` if too narrow, or pass `--json` for full uncapped messages). For structured long-lived data, prefer dedicated files (`customers.md`, `preferences.md`, etc.); split any file over ~500 lines into a folder with an index.
 
 
 ## Connecting external accounts

@@ -9,8 +9,13 @@
  * directory under `data/v2-sessions/` is pruned.
  *
  * SCOPING: custom operations bypass the dispatcher's generic post-handler
- * scope filter, so `sessionSearch` self-scopes strictly — agent callers can
- * only ever search their own `ctx.agentGroupId`.
+ * scope filter, so `sessionSearch` self-scopes strictly:
+ * - Agent callers can only ever search their own `ctx.agentGroupId`.
+ * - Furthermore, agent callers in a chat (`ctx.messagingGroupId` set) only see
+ *   sessions from that same chat plus their group's own system/task sessions
+ *   (`messaging_group_id = ''`), never another chat or another person's DM.
+ * - Agent callers in a task session (`ctx.messagingGroupId` null) only see
+ *   their group's system/task sessions.
  */
 import Database from 'better-sqlite3';
 import fs from 'fs';
@@ -27,17 +32,19 @@ import type { CallerContext } from '../../cli/frame.js';
 
 export const SEARCH_DEFAULT_LIMIT = 20;
 export const SEARCH_MAX_LIMIT = 100;
-export const SEARCH_SNIPPET_MAX_CHARS = 200;
+export const SEARCH_SNIPPET_MAX_CHARS = 220;
 export const PRUNE_DEFAULT_DAYS = 14;
 const INDEX_HISTORY_CAP = 5000;
 
 export interface SearchHit {
   sessionId: string;
   agentGroupId: string;
+  messagingGroupId: string | null;
   timestamp: string;
   direction: 'in' | 'out';
   kind: string;
   sender: string;
+  snippet: string;
   text: string;
 }
 
@@ -61,6 +68,13 @@ function openSearchDb(): Database.Database {
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('busy_timeout = 5000');
+
+  // Auto-migrate older 7-column FTS tables that lacked messaging_group_id.
+  const cols = db.prepare("PRAGMA table_info('messages_fts')").all() as Array<{ name: string }>;
+  if (cols.length > 0 && !cols.some((c) => c.name === 'messaging_group_id')) {
+    db.exec('DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_sessions;');
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS indexed_sessions (
       session_id TEXT PRIMARY KEY,
@@ -72,6 +86,7 @@ function openSearchDb(): Database.Database {
     CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
       session_id UNINDEXED,
       agent_group_id UNINDEXED,
+      messaging_group_id UNINDEXED,
       timestamp UNINDEXED,
       direction UNINDEXED,
       kind UNINDEXED,
@@ -116,7 +131,7 @@ export async function syncSessionSearchIndex(db: Database.Database, agentGroupId
   );
   const deleteRows = db.prepare('DELETE FROM messages_fts WHERE session_id = ?');
   const insertRow = db.prepare(
-    'INSERT INTO messages_fts (session_id, agent_group_id, timestamp, direction, kind, sender, text) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO messages_fts (session_id, agent_group_id, messaging_group_id, timestamp, direction, kind, sender, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
   const upsertMeta = db.prepare(`
     INSERT INTO indexed_sessions (session_id, agent_group_id, last_active, indexed_at, message_count)
@@ -170,11 +185,21 @@ export async function syncSessionSearchIndex(db: Database.Database, agentGroupId
       rows.push({ timestamp: r.timestamp, direction: 'out', kind: r.kind, sender: agentName, text });
     }
 
+    const mgId = session.messaging_group_id ?? '';
     const nowIso = new Date().toISOString();
     const apply = db.transaction(() => {
       deleteRows.run(session.id);
       for (const row of rows) {
-        insertRow.run(session.id, session.agent_group_id, row.timestamp, row.direction, row.kind, row.sender, row.text);
+        insertRow.run(
+          session.id,
+          session.agent_group_id,
+          mgId,
+          row.timestamp,
+          row.direction,
+          row.kind,
+          row.sender,
+          row.text,
+        );
       }
       upsertMeta.run(session.id, session.agent_group_id, marker, nowIso, rows.length);
     });
@@ -199,6 +224,7 @@ function queryFts(
   db: Database.Database,
   ftsQuery: string,
   agentGroupId: string | undefined,
+  messagingScope: { enforce: false } | { enforce: true; messagingGroupId: string | null },
   sessionId: string | undefined,
   limit: number,
 ): SearchHit[] {
@@ -208,6 +234,14 @@ function queryFts(
     clauses.push('agent_group_id = ?');
     params.push(agentGroupId);
   }
+  if (messagingScope.enforce) {
+    if (messagingScope.messagingGroupId) {
+      clauses.push("(messaging_group_id = ? OR messaging_group_id = '')");
+      params.push(messagingScope.messagingGroupId);
+    } else {
+      clauses.push("messaging_group_id = ''");
+    }
+  }
   if (sessionId) {
     clauses.push('session_id = ?');
     params.push(sessionId);
@@ -215,7 +249,16 @@ function queryFts(
   params.push(limit);
 
   const sql = `
-    SELECT session_id, agent_group_id, timestamp, direction, kind, sender, text
+    SELECT
+      session_id,
+      agent_group_id,
+      messaging_group_id,
+      timestamp,
+      direction,
+      kind,
+      sender,
+      snippet(messages_fts, 7, '', '', '…', 32) AS hit_snippet,
+      text
     FROM messages_fts
     WHERE ${clauses.join(' AND ')}
     ORDER BY bm25(messages_fts), timestamp DESC
@@ -224,19 +267,23 @@ function queryFts(
   const rows = db.prepare(sql).all(...params) as Array<{
     session_id: string;
     agent_group_id: string;
+    messaging_group_id: string;
     timestamp: string;
     direction: 'in' | 'out';
     kind: string;
     sender: string;
+    hit_snippet: string;
     text: string;
   }>;
   return rows.map((r) => ({
     sessionId: r.session_id,
     agentGroupId: r.agent_group_id,
+    messagingGroupId: r.messaging_group_id || null,
     timestamp: r.timestamp,
     direction: r.direction,
     kind: r.kind,
     sender: r.sender,
+    snippet: r.hit_snippet || r.text,
     text: r.text,
   }));
 }
@@ -261,18 +308,22 @@ export async function sessionSearch(args: Record<string, unknown>, ctx: CallerCo
         ? args.agent_group_id
         : undefined;
 
-  // Strict self-scoping for agent callers: never allow cross-group search.
+  // Strict self-scoping for agent callers: own group AND own chat (+ own task sessions).
   const scopeGroupId = ctx.caller === 'agent' ? ctx.agentGroupId : requestedGroup;
+  const messagingScope =
+    ctx.caller === 'agent'
+      ? ({ enforce: true, messagingGroupId: ctx.messagingGroupId ?? null } as const)
+      : ({ enforce: false } as const);
 
   const db = openSearchDb();
   try {
     await syncSessionSearchIndex(db, scopeGroupId);
     try {
-      return queryFts(db, rawQuery, scopeGroupId, sessionId, limit);
+      return queryFts(db, rawQuery, scopeGroupId, messagingScope, sessionId, limit);
     } catch {
       const safe = escapeFtsTokens(rawQuery);
       if (!safe) return [];
-      return queryFts(db, safe, scopeGroupId, sessionId, limit);
+      return queryFts(db, safe, scopeGroupId, messagingScope, sessionId, limit);
     }
   } finally {
     db.close();
@@ -283,13 +334,13 @@ function cell(value: string): string {
   return value.replace(/\s+/g, ' ').replace(/\|/g, '/').trim().slice(0, SEARCH_SNIPPET_MAX_CHARS);
 }
 
-/** Human rendering: `timestamp|session_id|direction|sender|text`. */
+/** Human rendering: `timestamp|session_id|direction|sender|snippet`. */
 export function formatSearchHits(hits: SearchHit[], timezone: string = TIMEZONE): string {
   if (hits.length === 0) return 'No matching session messages found.';
   return hits
     .map(
       (h) =>
-        `${formatLocalStamp(new Date(h.timestamp), timezone)}|${h.sessionId}|${h.direction}|${cell(h.sender)}|${cell(h.text)}`,
+        `${formatLocalStamp(new Date(h.timestamp), timezone)}|${h.sessionId}|${h.direction}|${cell(h.sender)}|${cell(h.snippet)}`,
     )
     .join('\n');
 }
