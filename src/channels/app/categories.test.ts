@@ -25,6 +25,29 @@ describe('app message categories and card lifecycle', () => {
     expect(isDecline({ label: 'Notify me', value: 'notify' })).toBe(false);
   });
 
+  it('leaves cleared questions out of what is waiting, and brings them back', () => {
+    const store = new AppStore(fs.mkdtempSync(path.join(os.tmpdir(), 'app-cat-')));
+    for (const id of ['old', 'new']) {
+      store.insertMessage({
+        id,
+        conversationId: 'app:alex:family',
+        userHandle: 'alex',
+        direction: 'out',
+        kind: 'card',
+        text: 'Keep waiting?',
+        card: { questionId: id, title: 'Audiobook', question: 'Keep waiting?', options: [] },
+        files: [],
+        senderName: null,
+        failure: false,
+      });
+    }
+    store.setArchived('old', true);
+    expect(store.openCards('alex').map((m) => m.id)).toEqual(['new']);
+    expect(store.countOpenCards('alex')).toBe(1);
+    store.setArchived('old', false);
+    expect(store.countOpenCards('alex')).toBe(2);
+  });
+
   it('stores categories and links a done report to the working card', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-cat-'));
     const store = new AppStore(dir);

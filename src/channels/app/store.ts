@@ -561,7 +561,7 @@ export class AppStore {
       const row = this.db
         .prepare(
           `SELECT COUNT(*) AS n FROM messages WHERE ${mine} AND kind = 'card'
-             AND json_extract(card_json, '$.resolution') IS NULL`,
+             AND archived_at IS NULL AND json_extract(card_json, '$.resolution') IS NULL`,
         )
         .get(userHandle, ...sharedIds) as { n: number };
       return row.n;
@@ -1135,12 +1135,12 @@ export class AppStore {
     return rows.map(toMessage);
   }
 
-  /** Unanswered cards for a user: the feed's pinned "needs you" items. */
+  /** Unanswered cards for a user, minus cleared (archived) ones: the feed's pinned "needs you" items. */
   openCards(userHandle: string, sharedIds: readonly string[] = []): AppMessage[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM messages WHERE ${mineClause(sharedIds)} AND kind = 'card'
-           AND json_extract(card_json, '$.resolution') IS NULL
+           AND archived_at IS NULL AND json_extract(card_json, '$.resolution') IS NULL
          ORDER BY created_at DESC`,
       )
       .all(userHandle, ...sharedIds) as MessageRow[];

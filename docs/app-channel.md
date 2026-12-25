@@ -225,7 +225,9 @@ amber, blue, gray. Up to 4 actions; an action id defaults to its label as a slug
 Today boards are per person. A section is one of:
 
 - `{id, kind: "weather", title, weather: {label, temperature, code, text, high, low, unit}}`
-- `{id, kind: "events", title, days: [{date, label, events: [{title, start, end, allDay, calendar, location?}]}]}`
+- `{id, kind: "events", title, days: [{date, label, events: [{title, start, end, allDay, calendar, location?, sources?, endsDiffer?}]}]}`.
+  The same event found in several calendars is sent once, with `sources` (`{title, start, end, label, until?}` per entry);
+  `endsDiffer` means the entries disagree on the end and the latest one is shown
 - `{id, kind: "rows", title, summary?, rows: [{title, detail?, status?: ok|warn|bad|info, time?, id?, bridge?, url?}]}`
 
 In Today's `tasks`, only reminders carry `id` (the reminder's UUID) and `bridge` (`m4_remctl`). The app shows Complete on
