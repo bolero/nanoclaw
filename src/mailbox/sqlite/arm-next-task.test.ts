@@ -147,6 +147,7 @@ describe('armNextTask content compaction', () => {
 
     expect(mailbox.getTaskStats('occ-0')).toMatchObject({ runs: 2, failedRuns: 3 });
     expect(mailbox.getTaskStats('occ-0').lastRun).not.toBeNull();
+    expect(mailbox.getTaskStats('occ-0').lastFailed).not.toBeNull();
     expect(mailbox.trailingFailedRuns('occ-0')).toBe(2);
     expect(mailbox.getTask('occ-0')?.content).toBe(PAYLOAD);
   });

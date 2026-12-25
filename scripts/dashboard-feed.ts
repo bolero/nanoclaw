@@ -800,9 +800,7 @@ export function gatusLive(list: GatusStatus[]): GatusLive {
 export function servicesSection(list: GatusStatus[], opts?: { excludeGroups?: string[] }): Section {
   const section: Section = { id: 'services', kind: 'rows', title: 'Services' };
   const excluded = new Set((opts?.excludeGroups ?? []).map((g) => g.toLowerCase()));
-  const withResult = list.filter(
-    (s) => s.results?.length && !excluded.has((s.group ?? '').toLowerCase()),
-  );
+  const withResult = list.filter((s) => s.results?.length && !excluded.has((s.group ?? '').toLowerCase()));
   const failing = withResult.filter((s) => !s.results![s.results!.length - 1]!.success);
   return {
     ...section,
@@ -967,7 +965,24 @@ export const groupLogReader =
     }
   };
 
-export async function collectScheduledTasks(ncl: NclRunner, tz: string, readLog?: LogReader): Promise<Section> {
+/**
+ * Failed runs are counted over a series' whole life, so one old failure would keep it amber forever.
+ * A failure matters while it is the newest run or under 24 h old. Without `last_failed` (older host), any count does.
+ */
+export function failureMatters(t: Record<string, unknown>, now = new Date()): boolean {
+  if (!Number(t.failed_runs ?? 0)) return false;
+  const failedAt = typeof t.last_failed === 'string' ? Date.parse(t.last_failed) : NaN;
+  if (Number.isNaN(failedAt)) return true;
+  const ranAt = typeof t.last_run === 'string' ? Date.parse(t.last_run) : NaN;
+  return Number.isNaN(ranAt) || failedAt >= ranAt || now.getTime() - failedAt < 86_400_000;
+}
+
+export async function collectScheduledTasks(
+  ncl: NclRunner,
+  tz: string,
+  readLog?: LogReader,
+  now = new Date(),
+): Promise<Section> {
   const section: Section = { id: 'tasks', kind: 'rows', title: 'Scheduled tasks' };
   const [tasks, groups] = (await Promise.all([ncl(['tasks', 'list']), ncl(['groups', 'list'])])) as [
     Array<Record<string, unknown>>,
@@ -987,7 +1002,7 @@ export async function collectScheduledTasks(ncl: NclRunner, tz: string, readLog?
     summary: `${active.length} scheduled`,
     rows: active
       .map((t) => {
-        const failed = Number(t.failed_runs ?? 0);
+        const failed = failureMatters(t, now) ? Number(t.failed_runs) : 0;
         const paused = t.status === 'paused';
         const folder = folders.get(String(t.agent_group_id));
         const log = readLog && folder && typeof t.log === 'string' ? readLog(folder, t.log) : null;

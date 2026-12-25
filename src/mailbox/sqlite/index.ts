@@ -162,15 +162,22 @@ function getTaskStats(db: Database.Database, seriesId: string): TaskStats {
       `SELECT
          COUNT(*) FILTER (WHERE status = 'completed') AS runs,
          MAX(process_after) FILTER (WHERE status = 'completed') AS last_run,
-         COUNT(*) FILTER (WHERE status = 'failed') AS failed_runs
+         COUNT(*) FILTER (WHERE status = 'failed') AS failed_runs,
+         MAX(process_after) FILTER (WHERE status = 'failed') AS last_failed
        FROM messages_in
       WHERE kind = 'task' AND (id = ? OR series_id = ?)`,
     )
-    .get(seriesId, seriesId) as { runs: number; last_run: string | null; failed_runs: number };
+    .get(seriesId, seriesId) as {
+    runs: number;
+    last_run: string | null;
+    failed_runs: number;
+    last_failed: string | null;
+  };
   return {
     runs: row.runs,
     lastRun: row.last_run === null ? null : sqliteTimestamp(row.last_run),
     failedRuns: row.failed_runs,
+    lastFailed: row.last_failed === null ? null : sqliteTimestamp(row.last_failed),
   };
 }
 
