@@ -51,4 +51,14 @@ export {
   sessionHistory,
   type HistoryRow,
 } from './history.js';
+export {
+  formatPruneResult,
+  formatSearchHits,
+  PRUNE_DEFAULT_DAYS,
+  pruneClosedSessions,
+  SEARCH_DEFAULT_LIMIT,
+  sessionSearch,
+  type PruneResult,
+  type SearchHit,
+} from './search.js';
 export { backfillSession, BACKFILL_LIMIT, type BackfillOptions } from './backfill.js';

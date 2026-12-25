@@ -1,0 +1,7 @@
+[Unit]
+Description=Index and prune old closed NanoClaw session directories
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/nanoclaw
+ExecStart=%h/nanoclaw/bin/ncl sessions prune --days 14

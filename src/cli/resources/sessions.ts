@@ -1,8 +1,16 @@
 import {
   formatHistoryLines,
+  formatPruneResult,
+  formatSearchHits,
   HISTORY_DEFAULT_LIMIT,
+  PRUNE_DEFAULT_DAYS,
+  pruneClosedSessions,
+  SEARCH_DEFAULT_LIMIT,
   sessionHistory,
+  sessionSearch,
   type HistoryRow,
+  type PruneResult,
+  type SearchHit,
 } from '../../modules/cross-session-context/index.js';
 import { registerResource } from '../crud.js';
 
@@ -74,6 +82,51 @@ registerResource({
       // (the dispatcher's sessions pre-handler check covers this verb too).
       handler: async (args, ctx) => await sessionHistory(args, ctx),
       formatHuman: (data) => formatHistoryLines(data as HistoryRow[]),
+    },
+    search: {
+      access: 'open',
+      description:
+        'Full-text search (SQLite FTS5) across your past and active session transcripts.\n\n' +
+        'Output: pipe-separated lines "timestamp|session_id|direction|sender|text"; `--json` returns ' +
+        'structured rows. Searches indexed closed sessions even after their raw session directories ' +
+        'have been pruned. Agent callers only ever search their own group.',
+      examples: [`# Search past sessions for a topic:\nncl sessions search --query "dentist appointment" --limit 10`],
+      args: [
+        { name: 'query', type: 'string', description: 'Search query (words or FTS5 expression).', required: true },
+        {
+          name: 'limit',
+          type: 'number',
+          description: `Max hits returned (default ${SEARCH_DEFAULT_LIMIT}, max 100).`,
+          default: SEARCH_DEFAULT_LIMIT,
+        },
+        { name: 'session', type: 'string', description: 'Optional session id filter.' },
+        { name: 'group', type: 'string', description: 'Optional agent group id filter (host only).' },
+      ],
+      handler: async (args, ctx) => await sessionSearch(args, ctx),
+      formatHuman: (data) => formatSearchHits(data as SearchHit[]),
+    },
+    prune: {
+      access: 'open',
+      hostOnly: true,
+      description:
+        'Index closed, stopped sessions older than --days into the FTS5 search DB, then remove their ' +
+        'raw directories under data/v2-sessions/. Operator-only.',
+      examples: [
+        `# Preview pruning closed sessions older than 14 days:\nncl sessions prune --days 14 --dry-run`,
+        `# Prune closed sessions older than 14 days:\nncl sessions prune --days 14`,
+      ],
+      args: [
+        {
+          name: 'days',
+          type: 'number',
+          description: `Prune closed sessions inactive for more than this many days (default ${PRUNE_DEFAULT_DAYS}).`,
+          default: PRUNE_DEFAULT_DAYS,
+        },
+        { name: 'dry_run', type: 'boolean', description: 'Report what would be pruned without deleting.' },
+        { name: 'group', type: 'string', description: 'Optional agent group id filter.' },
+      ],
+      handler: async (args, ctx) => await pruneClosedSessions(args, ctx),
+      formatHuman: (data) => formatPruneResult(data as PruneResult),
     },
   },
 });
