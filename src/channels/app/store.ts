@@ -171,6 +171,16 @@ export const STREAM_HIT_STATES = new Set(['done', 'snoozed', 'sent']);
 export const STREAM_MISS_STATES = new Set(['dismissed', 'dropped', 'stopped', 'undone']);
 export const FEEDBACK_VALUES: readonly Feedback[] = ['useful', 'not_useful'];
 
+/** A dashboard item someone in a shared chat marked handled. `id` is the app's own key for it. */
+export interface HandledItem {
+  id: string;
+  title: string;
+  by: string;
+  at: string;
+}
+
+const HANDLED_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+
 /** One rated or actionable outgoing message, for the weekly hit rate. */
 export interface FeedbackRow {
   id: string;
@@ -327,6 +337,14 @@ CREATE TABLE IF NOT EXISTS watch_lines (
   decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS watch_lines_user ON watch_lines (user_handle, state);
+CREATE TABLE IF NOT EXISTS handled (
+  conversation_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  handled_by TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, item_id)
+);
 CREATE TABLE IF NOT EXISTS counters (
   name TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -1030,6 +1048,31 @@ export class AppStore {
       .prepare('UPDATE messages SET rev = ?, archived_at = ?, updated_at = ? WHERE id = ?')
       .run(this.nextRev(), archived ? now : null, now, messageId);
     return this.getMessage(messageId);
+  }
+
+  /** Dashboard items marked handled in a shared chat, newest first. The board itself is rebuilt from its sources. */
+  handledItems(conversationId: string): HandledItem[] {
+    return this.db
+      .prepare(
+        'SELECT item_id AS id, title, handled_by AS by, at FROM handled WHERE conversation_id = ? ORDER BY at DESC',
+      )
+      .all(conversationId) as HandledItem[];
+  }
+
+  setHandled(conversationId: string, item: Omit<HandledItem, 'at'>, handled: boolean): HandledItem[] {
+    // Long gone from the board by then.
+    this.db.prepare('DELETE FROM handled WHERE at < ?').run(new Date(Date.now() - HANDLED_TTL_MS).toISOString());
+    if (handled) {
+      this.db
+        .prepare(
+          `INSERT INTO handled (conversation_id, item_id, title, handled_by, at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (conversation_id, item_id) DO UPDATE SET title = excluded.title, handled_by = excluded.handled_by, at = excluded.at`,
+        )
+        .run(conversationId, item.id, item.title, item.by, new Date().toISOString());
+    } else {
+      this.db.prepare('DELETE FROM handled WHERE conversation_id = ? AND item_id = ?').run(conversationId, item.id);
+    }
+    return this.handledItems(conversationId);
   }
 
   /** Record (or clear, with null) the person's verdict on a message; bumps rev so clients update. */

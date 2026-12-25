@@ -597,6 +597,23 @@ export function createAppHttpServer(deps: AppApiDeps, hub: EventHub): http.Serve
       }
     }
 
+    // Things on the dashboard that anyone in a shared chat marked handled, for everyone in it.
+    if (route[0] === 'conversations' && route[2] === 'handled' && route.length === 3) {
+      const conversationId = decodeURIComponent(route[1]!);
+      if (!sharedIds.includes(conversationId) || !allowConversation(conversationId)) {
+        throw new HttpError(404, 'no such conversation');
+      }
+      if (method === 'GET') return json(res, 200, { items: deps.store.handledItems(conversationId) });
+      if (method === 'POST') {
+        const body = await readJson(req);
+        const id = typeof body.id === 'string' ? body.id : '';
+        if (!id || id.length > 500) throw new HttpError(400, 'id must be 1 to 500 characters');
+        const title = typeof body.title === 'string' ? body.title.slice(0, 200) : '';
+        const items = deps.store.setHandled(conversationId, { id, title, by: handle }, body.handled !== false);
+        return json(res, 200, { items });
+      }
+    }
+
     if (method === 'PUT' && route[0] === 'devices' && route[1] === 'me' && route[2] === 'push' && route.length === 3) {
       const body = await readJson(req);
       const token =
