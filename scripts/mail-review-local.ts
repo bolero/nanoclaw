@@ -4,7 +4,8 @@
  * starred-mail and triage flows.
  *
  *   packages → a "Packages" list the dashboard shows on Today (carrier, tracking, ETA)
- *   bills    → checked against open reminders (read-only bridge key: nothing is changed).
+ *   bills    → checked against the open reminders in the Bills list ("bills_list" in the profile), by card or
+ *              account number first, then company (scripts/bill-match.ts; read-only key: nothing is changed).
  *              OmniFocus is read-only now; an omnifocus_url is still honoured if set, but unused. No matching task → one suggestion in the owner's
  *              Home chat with a tap-to-send reply that asks bono to add it.
  *   school   → mail from the kids' school and activities (a sender watchlist, or the model's own
@@ -51,6 +52,7 @@ import { promisify } from 'util';
 
 import { mcpCall } from './dashboard-feed.js';
 import { GoogleTokens } from './google-broker.js';
+import { type BillMatch, billTasksFromReminders, last4sInText, matchBill, type TaskRef } from './bill-match.js';
 import { cleanLine, extractBody, type GmailMessage, header, parseAddress } from './google-mail.js';
 import { loadHomeConfig } from './home-config.js';
 import {
@@ -280,29 +282,6 @@ export function parseReview(raw: string): Review | null {
 }
 
 // ---------- bills ----------
-
-export interface TaskRef {
-  source: 'omnifocus' | 'reminders';
-  title: string;
-  due?: string;
-}
-
-const norm = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9 ]/g, ' ')
-    .replace(/\b(bill|bills|payment|pay|card|credit|inc|llc|the|statement|autopay)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-/** Cheap first pass: a task whose title shares a meaningful word with the payee. */
-export function matchByName(payee: string, tasks: TaskRef[]): TaskRef | null {
-  const words = norm(payee)
-    .split(' ')
-    .filter((w) => w.length >= 3);
-  if (words.length === 0) return null;
-  return tasks.find((t) => words.some((w) => norm(t.title).split(' ').includes(w))) ?? null;
-}
 
 /** A suggestion as the app shows it: a rich card, Add / Dismiss rows, and plain text for the push and old apps. */
 export interface Suggestion {
@@ -1121,8 +1100,14 @@ export async function runOnce(
       try {
         tasks ??= await deps.billTasks();
         const payee = review.payee ?? mail.from;
-        const byName = matchByName(payee, tasks);
-        const picked = byName?.title ?? (await deps.pickTask(payee, tasks));
+        const match: BillMatch = matchBill(payee, last4sInText(`${mail.subject}\n${full}`), tasks);
+        // The model is asked only when no reminder names this company at all.
+        const picked =
+          match.kind === 'covered'
+            ? match.task.title
+            : match.kind === 'unknown'
+              ? await deps.pickTask(payee, tasks)
+              : null;
         if (picked) {
           rec.bill = `covered by "${picked}"`;
         } else {
@@ -1275,6 +1260,8 @@ export interface Profile {
   handle: string;
   account: string;
   bills_project?: string;
+  /** Reminders list that holds the bills (default Bills). */
+  bills_list?: string;
   omnifocus_url?: string;
   reminders_url?: string;
   /** Read-only bridge key for the bill check (defaults to the dashboard key). */
@@ -1753,7 +1740,7 @@ async function runProfile(
       const raw = await ollamaChat(
         ollama,
         model,
-        'Match a bill payee to one of the listed bill tasks (same company or card, e.g. "American Express" = "Amex bonvoy"). Reply JSON {"index": n} with the task number, or {"index": 0} if none matches.',
+        'Match a bill payee to one of the listed bill tasks (same company or card, e.g. "American Express" = "Amex bonvoy"). The task must be for that same company: the same kind of bill from another company is not a match, nor is a general "check" or "transfer" task. Reply JSON {"index": n} with the task number, or {"index": 0} if none matches or you are not sure.',
         `Payee: ${payee}\n\nTasks:\n${list}`,
         { type: 'object', properties: { index: { type: 'integer' } }, required: ['index'] },
       );
@@ -1772,10 +1759,9 @@ async function runProfile(
           if (t.parentId) out.push({ source: 'omnifocus', title: t.name, due: t.dueDate ?? undefined });
       }
       if (remUrl && key) {
-        const r = (await mcpCall(remUrl, key, 'search_reminders', { query: 'bill', include_completed: false })) as {
-          items?: { title: string; dueDate?: string }[];
-        };
-        for (const t of r.items ?? []) out.push({ source: 'reminders', title: t.title, due: t.dueDate });
+        out.push(
+          ...(await billTasksFromReminders((tool, args) => mcpCall(remUrl, key, tool, args), profile.bills_list)),
+        );
       }
       return out;
     },

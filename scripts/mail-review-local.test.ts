@@ -4,7 +4,6 @@ import {
   isAuthMail,
   type Deps,
   hints,
-  matchByName,
   type PackageEntry,
   parseReview,
   preprocess,
@@ -98,16 +97,6 @@ describe('mail-review-local model contract', () => {
     )!;
     expect(r.payee).toBe('PG&E');
     expect(r.due_date).toBeUndefined();
-  });
-
-  it('matches bills to tasks by meaningful words', () => {
-    const tasks = [
-      { source: 'omnifocus' as const, title: 'Airtel bill' },
-      { source: 'omnifocus' as const, title: 'Amex bonvoy' },
-    ];
-    expect(matchByName('Airtel Payments Bank', tasks)?.title).toBe('Airtel bill');
-    expect(matchByName('PG&E', tasks)).toBeNull();
-    expect(matchByName('Credit Card Bill', tasks)).toBeNull(); // only generic words
   });
 
   it('builds a self-contained suggestion reply', () => {
@@ -301,6 +290,28 @@ describe('mail-review-local run', () => {
     expect(r.packages.map((p) => p.tracking)).toEqual(['1Z1']);
     const again = await runOnce(d, state, r.packages, { maxPerRun: 10, digestHour: 23 });
     expect(again.reviewed).toBe(0);
+    expect(notes).toHaveLength(1);
+  });
+
+  it('uses the card number in the mail to tell a covered card from a new one', async () => {
+    const bill = '{"category":"bill","summary":"Chase statement","payee":"Chase","amount":"$40"}';
+    const { d, notes } = deps({ m1: bill, m2: bill }, [
+      { source: 'omnifocus' as const, title: 'Chase Freedom Credit Card 1111 - Alex' },
+    ]);
+    d.fetch = async (id) => ({
+      id,
+      internalDate: 0,
+      from: 'Chase',
+      subject: id,
+      text: `Chase Credit Card (...${id === 'm1' ? '1111' : '9999'}) statement`,
+    });
+    d.pickTask = async () => {
+      throw new Error('the model must not be asked');
+    };
+    const state: State = { since: 0, done: {} };
+    await runOnce(d, state, [], { maxPerRun: 10, digestHour: 23 });
+    expect(state.done.m1.bill).toMatch(/covered by "Chase Freedom Credit Card 1111/);
+    expect(state.done.m2.bill).toMatch(/^no task/);
     expect(notes).toHaveLength(1);
   });
 
