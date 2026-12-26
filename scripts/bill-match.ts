@@ -15,6 +15,18 @@ export function last4sInText(text: string): string[] {
   return [...out];
 }
 
+/** Card and account numbers a mail shows: last fours, plus the five digits Amex uses ("Account ending : 81001"). */
+export function accountNumbersInText(text: string): string[] {
+  const out = new Set(last4sInText(text));
+  const re = /(?:ending(?: in)?|ends in)[^0-9\n]{0,24}?(\d{5})\b|(?:x{2,}|\*{2,})[\s-]?(\d{5})\b/gi;
+  for (const m of text.matchAll(re)) out.add(m[1] ?? m[2]);
+  return [...out];
+}
+
+/** Same number, or one is the last four of the other's five. */
+const sameNumber = (a: string, b: string) =>
+  a === b || (a.length > b.length && a.endsWith(b)) || (b.length > a.length && b.endsWith(a));
+
 const ISSUER_ALIASES: [RegExp, string][] = [
   [/^(amex|american express)\b/i, 'Amex'],
   [/^(chase|jpmorgan)\b/i, 'Chase'],
@@ -71,12 +83,12 @@ export type BillMatch =
   | { kind: 'unknown' };
 
 /** Card or account number first, then the company. */
-export function matchBill(payee: string, last4s: string[], tasks: TaskRef[]): BillMatch {
+export function matchBill(payee: string, accountNumbers: string[], tasks: TaskRef[]): BillMatch {
   // A year right after "card" or "account" is not an account number.
-  const numbers = last4s.filter((n) => !/^20[23]\d$/.test(n));
-  const numbersIn = (t: TaskRef) => t.title.match(/\b\d{4}\b/g) ?? [];
+  const numbers = accountNumbers.filter((n) => !/^20[23]\d$/.test(n));
+  const numbersIn = (t: TaskRef) => t.title.match(/\b\d{4,5}\b/g) ?? [];
   const company = tasks.filter((t) => namesCompany(payee, t.title));
-  const exact = company.find((t) => numbersIn(t).some((n) => numbers.includes(n)));
+  const exact = company.find((t) => numbersIn(t).some((n) => numbers.some((m) => sameNumber(n, m))));
   if (exact) return { kind: 'covered', task: exact };
   if (company.length === 0) return { kind: 'unknown' };
   if (numbers.length > 0 && company.some((t) => numbersIn(t).length > 0)) return { kind: 'new_account' };

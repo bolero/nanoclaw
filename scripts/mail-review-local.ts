@@ -52,7 +52,7 @@ import { promisify } from 'util';
 
 import { mcpCall } from './dashboard-feed.js';
 import { GoogleTokens } from './google-broker.js';
-import { type BillMatch, billTasksFromReminders, last4sInText, matchBill, type TaskRef } from './bill-match.js';
+import { accountNumbersInText, type BillMatch, billTasksFromReminders, matchBill, type TaskRef } from './bill-match.js';
 import { cleanLine, extractBody, type GmailMessage, header, parseAddress } from './google-mail.js';
 import { loadHomeConfig } from './home-config.js';
 import {
@@ -1100,7 +1100,7 @@ export async function runOnce(
       try {
         tasks ??= await deps.billTasks();
         const payee = review.payee ?? mail.from;
-        const match: BillMatch = matchBill(payee, last4sInText(`${mail.subject}\n${full}`), tasks);
+        const match: BillMatch = matchBill(payee, accountNumbersInText(`${mail.subject}\n${full}`), tasks);
         // The model is asked only when no reminder names this company at all.
         const picked =
           match.kind === 'covered'

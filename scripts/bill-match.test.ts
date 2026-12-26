@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { billTasksFromReminders, matchBill, namesCompany } from './bill-match.js';
+import { accountNumbersInText, billTasksFromReminders, matchBill, namesCompany } from './bill-match.js';
 
 const refs = (...titles: string[]) => titles.map((title) => ({ source: 'reminders' as const, title }));
 
@@ -27,6 +27,16 @@ describe('bill matching', () => {
     expect(covered('Chase', ['9999'])).toBe('new_account');
     expect(covered('Chase', ['2027'])).toBe('Chase Unlimited Credit Card 1111 - Alex'); // a year
     expect(covered('Chase')).toBe('Chase Unlimited Credit Card 1111 - Alex');
+  });
+
+  it('reads the five digits Amex uses', () => {
+    expect(accountNumbersInText('Account ending : 71002')).toEqual(['71002']);
+    expect(accountNumbersInText('Card ending in 1234, San Jose CA 95123')).toEqual(['1234']);
+    const amex = refs('Amex Gold 71002 - Jordan', 'Amex Platinum 3003 - Jordan');
+    const pick = (n: string) => matchBill('American Express', [n], amex);
+    expect(pick('71002')).toEqual({ kind: 'covered', task: amex[0] });
+    expect(pick('83003')).toEqual({ kind: 'covered', task: amex[1] }); // title has only the last four
+    expect(pick('94004').kind).toBe('new_account');
   });
 
   it('matches companies by name and alias, not by shared generic words', () => {
