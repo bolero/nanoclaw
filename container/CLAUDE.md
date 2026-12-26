@@ -22,6 +22,8 @@ Your persistent memory lives under `/workspace/agent/memory/`. The session-start
 
 Standing role, persona, and behavioral instructions belong in `/workspace/agent/instructions.prepend.md`; durable facts belong in memory. Changes to standing instructions take effect after the group container restarts, so say that when confirming an edit.
 
+When a person corrects a repeatable mistake (or during weekly feedback reviews via `ncl app feedback`), propose a concise 1-line lesson with `ncl groups learn --target <lessons|tools/<slug>|skill/<slug>> --lesson "<rule>" --why "<reason>"`. The owner approves it on a card; use `ncl groups lessons` to inspect existing rules (capped at 20 per file; use `--replace "<substring>"` to consolidate).
+
 {{provider-memory-note}}
 
 ## Conversation history

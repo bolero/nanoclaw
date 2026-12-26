@@ -35,6 +35,15 @@ import {
 } from '../../templates/restamp.js';
 import { isValidTimezone } from '../../timezone.js';
 import type { AgentGroup, ContainerConfigRow } from '../../types.js';
+import {
+  applyLearn,
+  describeLearnProposal,
+  formatLearnResult,
+  formatLessonsList,
+  listGroupLessons,
+  type LearnApplyResult,
+  type TargetLessonsSummary,
+} from '../../modules/learn/index.js';
 import { registerResource } from '../crud.js';
 import { localizeIsoTimestamps } from '../format.js';
 import { projectDestinationsToSessions } from './destinations.js';
@@ -726,6 +735,41 @@ registerResource({
         await updateContainerConfigJson(id, 'additional_mounts', filtered);
         return { removed: { hostPath, containerPath }, note: `Run \`ncl groups restart --id ${id}\` to apply.` };
       },
+    },
+    learn: {
+      access: 'approval',
+      description:
+        'Propose a concise learned rule (10–300 chars) to append under `## Pitfalls & Learned Rules` in ' +
+        'a playbook (`tools/<slug>`), private skill (`skill/<slug>`), or `lessons` (`tools/lessons.md`). ' +
+        'Owner approves on a card; capped at 20 rules per file (use `--replace` to consolidate). Never edits instructions.prepend.md.',
+      examples: [
+        'ncl groups learn --target lessons --lesson "Never flag card promos as bills." --why "Dismissed 3x"',
+        'ncl groups learn --target tools/trip-mail --replace "airline promo" --lesson "Skip all airline card promos."',
+      ],
+      args: [
+        { name: 'id', type: 'string', description: 'Agent group id (auto-filled for agents).', required: true },
+        {
+          name: 'target',
+          type: 'string',
+          description: '"lessons" (default), "tools/<slug>", or "skill/<slug>".',
+          default: 'lessons',
+        },
+        { name: 'lesson', type: 'string', description: 'Concise single-line lesson (10–300 chars).', required: true },
+        { name: 'why', type: 'string', description: 'Optional 1-line reason shown on the approval card.' },
+        { name: 'replace', type: 'string', description: 'Optional substring matching one existing lesson to replace.' },
+      ],
+      preApproval: async (rawArgs) => await describeLearnProposal(rawArgs),
+      handler: async (args, ctx) => await applyLearn(args, ctx),
+      formatHuman: (data) => formatLearnResult(data as LearnApplyResult),
+    },
+    lessons: {
+      access: 'open',
+      description:
+        "List all recorded `## Pitfalls & Learned Rules` entries across this agent group's playbooks and private skills.",
+      examples: ['ncl groups lessons'],
+      args: [{ name: 'id', type: 'string', description: 'Agent group id (auto-filled for agents).', required: true }],
+      handler: async (args, ctx) => await listGroupLessons(args, ctx),
+      formatHuman: (data) => formatLessonsList(data as TargetLessonsSummary[]),
     },
   },
 });
